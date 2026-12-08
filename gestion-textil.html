@@ -230,7 +230,7 @@ async function fetchDBFromSupabase(){
   const trashMovRows = (movsRes.data||[]).filter(m => m.deleted_at);
 
   const mapProduct = p => ({ id:p.id, category:p.category||'', type:p.type, size:p.size||'', sku:p.sku||'', unitPricePerDay:Number(p.unit_price_per_day)||0, totalStock:Number(p.total_stock)||0, groupId:null });
-  const mapClient = c => ({ id:c.id, name:c.name, type:c.type, address:c.address, contact:c.contact, active:c.active, pin:c.pin||'', groupId:null, direct:false, cuit:c.cuit||'', razonSocial:c.razon_social||'', condicionIva:c.condicion_iva||'IVA Responsable Inscripto' });
+  const mapClient = c => ({ id:c.id, name:c.name, type:c.type, address:c.address, contact:c.contact, active:c.active, pin:c.pin||'', groupId:null, direct:false, cuit:c.cuit||'', razonSocial:c.razon_social||'', condicionIva:c.condicion_iva||'IVA Responsable Inscripto', prices:(c.prices && typeof c.prices==='object') ? c.prices : {} });
   const mapDriver = d => ({ id:d.id, name:d.name, pin:d.pin });
 
   const products = activeProductRows.map(mapProduct);
@@ -266,7 +266,7 @@ async function syncCoreTables(db){
   tasks.push(['meta', sb.from('meta').upsert({ id:1, admin_pin: db.meta.adminPin, next_remito_number: db.meta.nextRemitoNumber, billing_razon_social: db.meta.billingRazonSocial||null, billing_direccion: db.meta.billingDireccion||null, billing_cuit: db.meta.billingCuit||null, billing_tipo_factura: db.meta.billingTipoFactura||null })]);
   if (db.admins && db.admins.length) tasks.push(['admins', sb.from('admins').upsert(db.admins.map(a=>({ id:a.id, name:a.name, pin:a.pin })))]);
   if (db.drivers.length) tasks.push(['drivers', sb.from('drivers').upsert(db.drivers.map(d=>({ id:d.id, name:d.name, pin:d.pin })))]);
-  if (db.clients.length) tasks.push(['clients', sb.from('clients').upsert(db.clients.map(c=>({ id:c.id, name:c.name, type:c.type||'', address:c.address||null, contact:c.contact||null, active:!!c.active, pin:c.pin||null, group_id:null, is_direct:false, cuit:c.cuit||null, razon_social:c.razonSocial||null, condicion_iva:c.condicionIva||null })))]);
+  if (db.clients.length) tasks.push(['clients', sb.from('clients').upsert(db.clients.map(c=>({ id:c.id, name:c.name, type:c.type||'', address:c.address||null, contact:c.contact||null, active:!!c.active, pin:c.pin||null, group_id:null, is_direct:false, cuit:c.cuit||null, razon_social:c.razonSocial||null, condicion_iva:c.condicionIva||null, ...(Object.keys(c.prices||{}).length ? { prices:c.prices } : {}) })))]);
   if (db.products.length) tasks.push(['products', sb.from('products').upsert(db.products.map(p=>({ id:p.id, category:p.category, type:p.type, size:p.size||null, sku:p.sku||null, unit_price_per_day:p.unitPricePerDay||0, total_stock:p.totalStock||0, stock_lavadero: db.stockLavadero[p.id]||0, group_id:null })))]);
   const csRows = [];
   db.clients.forEach(c => db.products.forEach(p => csRows.push({ client_id:c.id, product_id:p.id, qty: (db.stockCliente[c.id] && db.stockCliente[c.id][p.id]) || 0 })));
@@ -457,20 +457,28 @@ function clientStockTimeline(db, clientId, from, to){
   return timeline;
 }
 
+// Precio por día de un producto para un cliente: precio propio del cliente, o el precio general del producto.
+function priceFor(client, product){
+  const v = client && client.prices ? client.prices[product.id] : undefined;
+  return (v !== undefined && v !== null && v !== '' && !isNaN(Number(v))) ? Number(v) : (product.unitPricePerDay||0);
+}
+
 // Facturación estimada: sum( stock_fin_de_dia * precio_por_dia ) por producto, en el período
 function computeBilling(db, clientId, from, to){
   const timeline = clientStockTimeline(db, clientId, from, to);
   const days = Object.keys(timeline);
   const byProduct = {};
   db.products.forEach(p => byProduct[p.id] = { product: p, totalUnitDays: 0, days: days.length });
+  const client = db.clients.find(x=>x.id===clientId);
   days.forEach(day => {
     db.products.forEach(p => { byProduct[p.id].totalUnitDays += Math.max(0, timeline[day][p.id]||0); });
   });
   let total = 0;
   const rows = Object.values(byProduct).map(r => {
-    const subtotal = r.totalUnitDays * (r.product.unitPricePerDay||0);
+    const unitPrice = priceFor(client, r.product);
+    const subtotal = r.totalUnitDays * unitPrice;
     total += subtotal;
-    return { name: r.product.type, unitDays: r.totalUnitDays, price: r.product.unitPricePerDay||0, subtotal, avgPerDay: days.length? (r.totalUnitDays/days.length):0 };
+    return { name: r.product.type, unitDays: r.totalUnitDays, price: unitPrice, subtotal, avgPerDay: days.length? (r.totalUnitDays/days.length):0 };
   }).filter(r => r.unitDays > 0);
   return { rows, total, days: days.length };
 }
@@ -1124,12 +1132,17 @@ function adminClienteFicha(clientId){
   <h3 class="font-l1 italic font-bold uppercase tracking-wide text-sm text-ink-2 mb-2">Remanente actual por producto</h3>
   <div class="bg-panel border border-line rounded-2xl overflow-hidden mb-6">
     <table class="w-full text-sm">
-      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Producto</th><th class="p-3 text-right">En poder del cliente</th></tr></thead>
+      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Producto</th><th class="p-3 text-right">En poder del cliente</th><th class="p-3 text-right">Precio / día ($)</th></tr></thead>
       <tbody class="divide-y divide-line-soft">
-      ${db.products.map(p => `<tr><td class="p-3 text-ink-2">${p.type}</td><td class="p-3 text-right font-display font-bold text-brand">${stock[p.id]||0}</td></tr>`).join('')}
+      ${db.products.map(p => {
+        const custom = c.prices && c.prices[p.id] !== undefined && c.prices[p.id] !== null && c.prices[p.id] !== '';
+        return `<tr><td class="p-3 text-ink-2">${p.type}</td><td class="p-3 text-right font-display font-bold text-brand">${stock[p.id]||0}</td>
+          <td class="p-3 text-right"><input type="number" min="0" step="0.01" data-act="client-price" data-client="${c.id}" data-product="${p.id}" value="${custom ? c.prices[p.id] : ''}" placeholder="${p.unitPricePerDay||0}" class="w-28 text-right bg-panel-2 border ${custom?'border-brand':'border-line'} text-ink rounded-lg px-2 py-1.5 outline-none focus:border-brand"></td></tr>`;
+      }).join('')}
       </tbody>
     </table>
   </div>
+  <p class="text-ink-3 text-xs -mt-4 mb-6">Precio propio de este cliente. Si lo dejás vacío se usa el precio general del producto (en gris). La facturación usa estos precios automáticamente.</p>
 
   <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
     <h3 class="font-l1 italic font-bold uppercase tracking-wide text-sm text-ink-2">Historial de entregas y retiros</h3>
@@ -2136,6 +2149,22 @@ function afterRender(){
     if (emptyMsg) emptyMsg.classList.toggle('hidden', anyVisible || q==='');
   });
   if (state.adminView==='dashboard' && state.screen==='admin') requestAnimationFrame(renderDashboardCharts);
+
+  document.querySelectorAll('input[data-act="client-price"]').forEach(inp => {
+    inp.addEventListener('change', async (e) => {
+      const cl = db.clients.find(x=>x.id===e.target.dataset.client);
+      if (!cl) return;
+      const raw = e.target.value.trim();
+      cl.prices = { ...(cl.prices||{}) };
+      if (raw === '' || isNaN(Number(raw))) delete cl.prices[e.target.dataset.product];
+      else cl.prices[e.target.dataset.product] = Math.max(0, Number(raw));
+      e.target.classList.toggle('border-brand', raw !== '');
+      e.target.classList.toggle('border-line', raw === '');
+      const { error } = await sb.from('clients').update({ prices: cl.prices }).eq('id', cl.id);
+      if (error){ console.error(error); toast('No se pudo guardar el precio (¿falta correr la migración de precios por cliente?)'); }
+      else toast('Precio guardado');
+    });
+  });
 
   const histClient = document.getElementById('bill-history-client');
   if (histClient) histClient.addEventListener('change', (e) => { state.historyClientId = e.target.value; render(); });
