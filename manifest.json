@@ -1,6 +1,6 @@
 {
-  "name": "Lavadero Norte · Gestión de Lavadero y Reparto",
-  "short_name": "Lavadero Norte",
+  "name": "EasyClean · Gestión de Lavadero y Reparto",
+  "short_name": "EasyClean",
   "description": "Gestión de inventario y logística de alquiler y lavado de textiles",
   "start_url": "gestion-textil.html",
   "scope": ".",

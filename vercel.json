@@ -1,5 +1,10 @@
 {
   "rewrites": [
     { "source": "/", "destination": "/gestion-textil.html" }
-  ]
+  ],
+  "functions": {
+    "api/facturar.py": {
+      "maxDuration": 30
+    }
+  }
 }
