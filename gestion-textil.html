@@ -457,10 +457,10 @@ function clientStockTimeline(db, clientId, from, to){
   return timeline;
 }
 
-// Precio por día de un producto para un cliente: precio propio del cliente, o el precio general del producto.
+// Precio por unidad de un producto para un cliente: se define en la ficha de cada cliente (0 si no se cargó).
 function priceFor(client, product){
   const v = client && client.prices ? client.prices[product.id] : undefined;
-  return (v !== undefined && v !== null && v !== '' && !isNaN(Number(v))) ? Number(v) : (product.unitPricePerDay||0);
+  return (v !== undefined && v !== null && v !== '' && !isNaN(Number(v))) ? Number(v) : 0;
 }
 
 // Facturación estimada: sum( stock_fin_de_dia * precio_por_dia ) por producto, en el período
@@ -1137,7 +1137,7 @@ function adminClienteFicha(clientId){
       ${db.products.map(p => {
         const custom = c.prices && c.prices[p.id] !== undefined && c.prices[p.id] !== null && c.prices[p.id] !== '';
         return `<tr><td class="p-3 text-ink-2">${p.type}</td><td class="p-3 text-right font-display font-bold text-brand">${stock[p.id]||0}</td>
-          <td class="p-3 text-right"><input type="number" min="0" step="0.01" data-act="client-price" data-client="${c.id}" data-product="${p.id}" value="${custom ? c.prices[p.id] : ''}" placeholder="${p.unitPricePerDay||0}" class="w-28 text-right bg-panel-2 border ${custom?'border-brand':'border-line'} text-ink rounded-lg px-2 py-1.5 outline-none focus:border-brand"></td></tr>`;
+          <td class="p-3 text-right"><input type="number" min="0" step="0.01" data-act="client-price" data-client="${c.id}" data-product="${p.id}" value="${custom ? c.prices[p.id] : ''}" placeholder="0" class="w-28 text-right bg-panel-2 border ${custom?'border-brand':'border-line'} text-ink rounded-lg px-2 py-1.5 outline-none focus:border-brand"></td></tr>`;
       }).join('')}
       </tbody>
     </table>
@@ -1145,7 +1145,7 @@ function adminClienteFicha(clientId){
   <div class="flex flex-wrap items-center gap-3 -mt-3 mb-6">
     <button id="prices-save-btn" data-act="client-prices-save" data-id="${c.id}" class="tap-btn bg-brand hover:bg-brand-soft text-white px-4 py-2 rounded-lg text-sm font-semibold">Guardar precios</button>
     <span id="prices-dirty" class="hidden text-xs text-gold font-medium">Hay cambios sin guardar</span>
-    <p class="text-ink-3 text-xs w-full">Precio propio de este cliente. Si lo dejás vacío se usa el precio general del producto (en gris). La facturación usa estos precios automáticamente.</p>
+    <p class="text-ink-3 text-xs w-full">Precio unitario propio de este cliente. La facturación usa estos precios automáticamente; los productos sin precio se calculan en $0.</p>
   </div>
 
   <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
@@ -1218,10 +1218,10 @@ function adminProductos(){
   <div class="bg-panel border border-line rounded-2xl overflow-hidden">
     <div class="overflow-x-auto">
     <table class="w-full text-sm">
-      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Producto</th><th class="p-3 text-right">En Lavadero</th><th class="p-3 text-right">${f.clientId?`En ${stockScopeLabel}`:'En Clientes'}</th><th class="p-3 text-right">Total</th><th class="p-3 text-right">$/día</th><th class="p-3"></th></tr></thead>
+      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Producto</th><th class="p-3 text-right">En Lavadero</th><th class="p-3 text-right">${f.clientId?`En ${stockScopeLabel}`:'En Clientes'}</th><th class="p-3 text-right">Total</th><th class="p-3"></th></tr></thead>
       <tbody class="divide-y divide-line-soft">
       ${(() => {
-        if (visibleProducts.length === 0) return `<tr><td colspan="6" class="p-6 text-center text-ink-3">Todavía no hay productos cargados.</td></tr>`;
+        if (visibleProducts.length === 0) return `<tr><td colspan="5" class="p-6 text-center text-ink-3">Todavía no hay productos cargados.</td></tr>`;
         const scopedQtyOf = p => stockScopeClients.reduce((s,c)=> s + (db.stockCliente[c.id]?.[p.id]||0), 0);
         const sortedProducts = [...visibleProducts].sort((a,b)=> scopedQtyOf(b) - scopedQtyOf(a));
         return sortedProducts.map(p => {
@@ -1238,14 +1238,13 @@ function adminProductos(){
             <td class="p-3 text-right text-cool">${db.stockLavadero[p.id]||0}</td>
             <td class="p-3 text-right text-gold">${scopedQty}</td>
             <td class="p-3 text-right font-display font-bold text-ink">${p.totalStock}</td>
-            <td class="p-3 text-right text-ink-2">${fmtMoney(p.unitPricePerDay)}</td>
             <td class="p-3 text-right whitespace-nowrap">
               <button data-act="product-edit" data-id="${p.id}" class="tap-btn text-ink-3 hover:text-brand mr-2">${icon('pencil','w-4 h-4')}</button>
               <button data-act="product-delete" data-id="${p.id}" class="tap-btn text-ink-3 hover:text-brand">${icon('trash-2','w-4 h-4')}</button>
             </td>
           </tr>`;
           const detailRow = !expanded ? '' : `<tr class="bg-panel-2">
-            <td colspan="6" class="p-0">
+            <td colspan="5" class="p-0">
               <div class="px-5 py-4">
                 <div class="text-xs font-l1 italic font-bold uppercase tracking-wide text-ink-3 mb-3">Dónde están las ${p.totalStock} unidades de "${p.type}"</div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -1673,11 +1672,10 @@ function productFormModal(product){
             <option value="">-- Crear nuevo --</option>
             ${[...db.products].sort((a,b)=>a.type.localeCompare(b.type,'es',{sensitivity:'base'})).map(p=>`<option value="${p.id}">${p.type} (${p.sku})</option>`).join('')}
           </select>
-          <p class="text-xs text-ink-3 mt-1">Copia el Tipo, SKU y Precio de un producto ya cargado.</p>
+          <p class="text-xs text-ink-3 mt-1">Copia el Tipo y SKU de un producto ya cargado.</p>
         </div>` : ''}
         <div><label class="block text-xs font-semibold text-ink-3 mb-1">Tipo</label><input id="f-ptype" value="${product.type}" placeholder="Ej: Mantel Redondo" class="w-full bg-panel-2 border-2 border-line text-ink placeholder:text-ink-3 rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>
         <div><label class="block text-xs font-semibold text-ink-3 mb-1">SKU</label><input id="f-sku" value="${product.sku}" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>
-        <div><label class="block text-xs font-semibold text-ink-3 mb-1">Precio por Unidad ($)</label><input id="f-price" type="number" min="0" step="0.01" value="${product.unitPricePerDay}" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>
         ${!isEdit ? `<div><label class="block text-xs font-semibold text-ink-3 mb-1">Stock inicial (ingresa al Lavadero)</label><input id="f-stock" type="number" min="0" value="0" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>` : ''}
       </div>
       <div class="flex gap-2 mt-5">
@@ -1692,7 +1690,6 @@ function productFormModal(product){
       if (!src) return;
       document.getElementById('f-ptype').value = src.type;
       document.getElementById('f-sku').value = src.sku;
-      document.getElementById('f-price').value = src.unitPricePerDay;
     });
   }
 }
@@ -2367,7 +2364,6 @@ document.addEventListener('click', (e) => {
       const data = {
         type: document.getElementById('f-ptype').value.trim() || 'Producto',
         sku: document.getElementById('f-sku').value.trim(),
-        unitPricePerDay: Number(document.getElementById('f-price').value)||0,
       };
       let consolidated = 0;
       if (id){ Object.assign(db.products.find(p=>p.id===id), data); }
