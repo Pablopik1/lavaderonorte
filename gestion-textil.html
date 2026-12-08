@@ -216,7 +216,7 @@ async function fetchDBFromSupabase(){
   try {
     const { data, error } = await sb.from('billing_records').select('*');
     if (error) throw error;
-    billingRecords = (data||[]).filter(r => r.client_id).map(r => ({ id:r.id, clientId:r.client_id||null, from:r.period_from, to:r.period_to, discountPercent:Number(r.discount_percent)||0, totalFacturado:Number(r.total_facturado)||0, updatedAt:r.updated_at }));
+    billingRecords = (data||[]).filter(r => r.client_id).map(r => ({ id:r.id, clientId:r.client_id||null, from:r.period_from, to:r.period_to, discountPercent:Number(r.discount_percent)||0, totalFacturado:Number(r.total_facturado)||0, updatedAt:r.updated_at, pdfPath:r.pdf_path||null, afipNumero:r.afip_numero||null, afipCae:r.afip_cae||null, afipPdfPath:r.afip_pdf_path||null }));
   } catch(err) { console.warn('billing_records no disponible todavía (¿falta correr la migración?)', err); }
   const admins = (adminsRes.data||[]).map(a => ({ id:a.id, name:a.name, pin:a.pin }));
 
@@ -285,8 +285,27 @@ async function saveBillingRecordRow(rec){
   const { error } = await sb.from('billing_records').upsert({
     id: rec.id, client_id: rec.clientId||null, group_id: null, period_from: rec.from, period_to: rec.to,
     discount_percent: rec.discountPercent, total_facturado: rec.totalFacturado, updated_at: rec.updatedAt,
+    ...(rec.pdfPath ? { pdf_path: rec.pdfPath } : {}),
+    ...(rec.afipNumero ? { afip_numero: rec.afipNumero, afip_cae: rec.afipCae||null } : {}),
+    ...(rec.afipPdfPath ? { afip_pdf_path: rec.afipPdfPath } : {}),
   });
   if (error) throw error;
+}
+
+// ---- PDFs guardados en Supabase Storage (bucket privado "facturas") ----
+async function uploadInvoicePdf(path, blob){
+  const { error } = await sb.storage.from('facturas').upload(path, blob, { upsert:true, contentType:'application/pdf' });
+  if (error) throw error;
+  return path;
+}
+async function downloadStoredPdf(path, filename){
+  const { data, error } = await sb.storage.from('facturas').download(path);
+  if (error) throw error;
+  const url = URL.createObjectURL(data);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename || path.split('/').pop();
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 // Sube TODO (incluidos los movimientos) — se usa para la siembra inicial y para reimportar un respaldo.
@@ -1405,7 +1424,55 @@ function adminFacturacion(){
     </div>
   </div>` : ''}
 
+  ${clientId ? billingHistoryHTML(clientId) : ''}
+
   <div class="mt-8">${adminBillingInfoFormHTML()}</div>`;
+}
+
+function billingHistoryHTML(clientId){
+  const c = db.clients.find(x=>x.id===clientId);
+  const fmtP = (s) => { const [y,m,d] = String(s||'').split('-'); return d ? `${d}/${m}/${y}` : '—'; };
+  const recs = (db.billingRecords||[]).filter(r=>r.clientId===clientId)
+    .sort((a,b)=> (b.to||'').localeCompare(a.to||'') || (b.from||'').localeCompare(a.from||''));
+  const total = recs.reduce((s,r)=>s+(r.totalFacturado||0),0);
+  const byYear = {};
+  recs.forEach(r => { const y = (r.to||'').slice(0,4) || '—'; byYear[y] = (byYear[y]||0) + (r.totalFacturado||0); });
+  const years = Object.keys(byYear).sort((a,b)=>b.localeCompare(a));
+
+  return `
+  <div class="mt-8">
+    <div class="flex flex-wrap items-end justify-between gap-2 mb-3">
+      <div>
+        <h2 class="font-l1 italic font-bold uppercase tracking-wide text-lg text-ink">Historial de facturación</h2>
+        <p class="text-ink-3 text-sm">${c ? c.name : ''} · ${recs.length} ${recs.length===1?'registro':'registros'}</p>
+      </div>
+      <div class="bg-panel-2 border border-line rounded-xl px-4 py-2 text-right">
+        <div class="text-xs text-ink-3">Total facturado acumulado</div>
+        <div class="text-xl font-display font-extrabold text-ink">${fmtMoney(total)}</div>
+      </div>
+    </div>
+    ${years.length>1 ? `<div class="flex flex-wrap gap-2 mb-3 text-xs">${years.map(y=>`<span class="bg-panel-2 border border-line rounded-lg px-3 py-1.5 text-ink-2"><b>${y}</b> · ${fmtMoney(byYear[y])}</span>`).join('')}</div>` : ''}
+    <div class="bg-panel border border-line rounded-2xl overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Período</th><th class="p-3 text-right">Descuento</th><th class="p-3 text-right">Total facturado</th><th class="p-3">Factura AFIP</th><th class="p-3">Guardado</th><th class="p-3 text-right">Acciones</th></tr></thead>
+        <tbody class="divide-y divide-line-soft">
+        ${recs.length===0 ? `<tr><td colspan="6" class="p-6 text-center text-ink-3">Todavía no hay facturaciones guardadas para este cliente. Usá "Guardar Total Facturado" para registrar una.</td></tr>` : recs.map(r=>`
+          <tr>
+            <td class="p-3 text-ink-2 whitespace-nowrap">${fmtP(r.from)} → ${fmtP(r.to)}</td>
+            <td class="p-3 text-right text-ink-2">${r.discountPercent ? r.discountPercent+'%' : '—'}</td>
+            <td class="p-3 text-right font-semibold text-ink">${fmtMoney(r.totalFacturado)}</td>
+            <td class="p-3 text-ink-2 whitespace-nowrap">${r.afipNumero ? `A ${r.afipNumero}${r.afipPdfPath ? ` <button data-act="bill-history-pdf" data-kind="afip" data-id="${r.id}" class="tap-btn text-cool ml-1" title="Descargar factura AFIP">${icon('file-down','w-3.5 h-3.5 inline')}</button>` : ''}` : '—'}</td>
+            <td class="p-3 text-ink-3 whitespace-nowrap">${r.updatedAt ? fmtDateTime(r.updatedAt) : '—'}</td>
+            <td class="p-3 text-right whitespace-nowrap">
+              <button data-act="bill-history-open" data-id="${r.id}" class="tap-btn text-ink-3 hover:text-brand mr-2" title="Abrir este período">${icon('eye','w-4 h-4')}</button>
+              <button data-act="bill-history-pdf" data-id="${r.id}" class="tap-btn text-ink-3 hover:text-brand mr-2" title="${r.pdfPath ? 'Descargar PDF guardado' : 'Descargar PDF'}">${icon('file-down','w-4 h-4')}</button>
+              <button data-act="bill-history-delete" data-id="${r.id}" class="tap-btn text-ink-3 hover:text-brand" title="Eliminar registro">${icon('trash-2','w-4 h-4')}</button>
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
 }
 
 function adminPapelera(){
@@ -1791,7 +1858,7 @@ async function downloadRemitoPDF(m){
 }
 
 // Genera y descarga la factura/reporte de facturación de un cliente como PDF, con los datos del emisor (administrador) en el membrete.
-async function downloadFacturaPDF({ clientId, from, to, discountPercent, totalFacturado }){
+async function downloadFacturaPDF({ clientId, from, to, discountPercent, totalFacturado, returnBlob=false }){
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit:'mm', format:'a4' });
   const c = db.clients.find(x=>x.id===clientId);
@@ -1876,7 +1943,9 @@ async function downloadFacturaPDF({ clientId, from, to, discountPercent, totalFa
   doc.setFontSize(16);
   doc.text(fmtMoney(totalFacturado), 210 - marginX, y, { align:'right' });
   const safeName = (c?.name || 'factura').toLowerCase().replace(/[^a-z0-9]+/g,'-');
-  doc.save(`factura-${safeName}-${from}-${to}.pdf`);
+  const filename = `factura-${safeName}-${from}-${to}.pdf`;
+  if (returnBlob) return { blob: doc.output('blob'), filename };
+  doc.save(filename);
 }
 
 /* ============================== FACTURACIÓN ELECTRÓNICA AFIP (Factura A) ==============================
@@ -1952,14 +2021,29 @@ async function emitirFacturaAfip({ receptorCuit, receptorRazonSocial, receptorDo
     if (data.estado === 'A'){
       const nro = `${String(data.punto_venta).padStart(4,'0')}-${String(data.numero).padStart(8,'0')}`;
       toast(`Factura A ${nro} emitida · CAE ${data.cae}`);
+      let afipBlob = null;
       if (data.pdf_base64){
         const bytes = Uint8Array.from(atob(data.pdf_base64), ch => ch.charCodeAt(0));
         const blob = new Blob([bytes], { type: 'application/pdf' });
+        afipBlob = blob;
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url; a.download = `factura_A_${nro}.pdf`;
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 5000);
+      }
+      // Guardar la factura AFIP (número, CAE y PDF) en el historial del cliente
+      if (clientId){
+        try {
+          const id = `${clientId}_${from}_${to}`;
+          if (!db.billingRecords) db.billingRecords = [];
+          const prev = db.billingRecords.find(r=>r.id===id) || {};
+          const rec = { discountPercent: 0, ...prev, id, clientId, from, to, totalFacturado: prev.totalFacturado ?? totalFacturado, updatedAt: new Date().toISOString(), afipNumero: nro, afipCae: String(data.cae||'') };
+          if (afipBlob) rec.afipPdfPath = await uploadInvoicePdf(`${clientId}/${id}_afip_${nro}.pdf`, afipBlob);
+          const idx = db.billingRecords.findIndex(r=>r.id===id);
+          if (idx>=0) db.billingRecords[idx] = rec; else db.billingRecords.push(rec);
+          await saveBillingRecordRow(rec);
+        } catch(err){ console.error(err); toast('La factura se emitió, pero no se pudo guardar en el historial: ' + (err.message||'')); }
       }
     } else {
       const detail = (data.errores || data.observaciones || ['Rechazada por AFIP']).join(' · ');
@@ -2395,13 +2479,55 @@ document.addEventListener('click', (e) => {
       const discountPercent = Number(document.getElementById('bill-discount').value)||0;
       const totalFacturado = Number(document.getElementById('bill-total-facturado').value)||0;
       const id = `${targetClientId}_${from}_${to}`;
-      const rec = { id, clientId: targetClientId, from, to, discountPercent, totalFacturado, updatedAt: new Date().toISOString() };
       if (!db.billingRecords) db.billingRecords = [];
-      const idx = db.billingRecords.findIndex(r=>r.id===id);
-      if (idx>=0) db.billingRecords[idx] = rec; else db.billingRecords.push(rec);
-      saveBillingRecordRow(rec).catch(err => { console.error(err); toast('No se pudo guardar el Total Facturado en la nube: ' + (err.message||'')); render(); });
-      toast('Total Facturado guardado');
-      render();
+      const prev = db.billingRecords.find(r=>r.id===id) || {};
+      const rec = { ...prev, id, clientId: targetClientId, from, to, discountPercent, totalFacturado, updatedAt: new Date().toISOString() };
+      (async () => {
+        try {
+          const { blob } = await downloadFacturaPDF({ clientId: targetClientId, from, to, discountPercent, totalFacturado, returnBlob: true });
+          rec.pdfPath = await uploadInvoicePdf(`${targetClientId}/${id}.pdf`, blob);
+        } catch(err){ console.error(err); toast('No se pudo guardar el PDF en la nube (¿falta correr la migración de PDFs?): ' + (err.message||'')); }
+        const idx = db.billingRecords.findIndex(r=>r.id===id);
+        if (idx>=0) db.billingRecords[idx] = rec; else db.billingRecords.push(rec);
+        try { await saveBillingRecordRow(rec); toast(rec.pdfPath ? 'Total Facturado y PDF guardados' : 'Total Facturado guardado'); }
+        catch(err){ console.error(err); toast('No se pudo guardar en la nube: ' + (err.message||'')); }
+        render();
+      })();
+      toast('Guardando...');
+      break;
+    }
+    case 'bill-history-open': {
+      const r = (db.billingRecords||[]).find(x=>x.id===btn.dataset.id);
+      if (!r) return;
+      state.billingClientId = r.clientId; state.billingFrom = r.from; state.billingTo = r.to;
+      render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+      break;
+    }
+    case 'bill-history-pdf': {
+      const r = (db.billingRecords||[]).find(x=>x.id===btn.dataset.id);
+      if (!r) return;
+      const kind = btn.dataset.kind;
+      if (kind === 'afip' && r.afipPdfPath){
+        downloadStoredPdf(r.afipPdfPath, `factura_A_${r.afipNumero||r.id}.pdf`).catch(err => { console.error(err); toast('No se pudo descargar el PDF de AFIP'); });
+      } else if (r.pdfPath){
+        downloadStoredPdf(r.pdfPath, `factura-${r.from}-${r.to}.pdf`).catch(err => { console.error(err); toast('No se pudo descargar el PDF guardado'); });
+      } else {
+        downloadFacturaPDF({ clientId: r.clientId, from: r.from, to: r.to, discountPercent: r.discountPercent, totalFacturado: r.totalFacturado })
+          .catch(err => { console.error(err); toast('No se pudo generar el PDF'); render(); });
+      }
+      break;
+    }
+    case 'bill-history-delete': {
+      const delId = btn.dataset.id;
+      confirmModal('¿Eliminar este registro del historial de facturación?', () => {
+        const gone = (db.billingRecords||[]).find(x=>x.id===delId);
+        const paths = [gone?.pdfPath, gone?.afipPdfPath].filter(Boolean);
+        if (paths.length) sb.storage.from('facturas').remove(paths).then(({error})=>{ if(error) console.error(error); });
+        db.billingRecords = (db.billingRecords||[]).filter(x=>x.id!==delId);
+        sb.from('billing_records').delete().eq('id', delId).then(({error})=>{ if(error) console.error(error); });
+        toast('Registro eliminado');
+        render();
+      });
       break;
     }
     case 'bill-emit-afip': afipEmitirConfirmModal(btn.dataset.id); break;
