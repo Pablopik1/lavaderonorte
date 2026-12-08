@@ -1424,15 +1424,17 @@ function adminFacturacion(){
     </div>
   </div>` : ''}
 
-  ${clientId ? billingHistoryHTML(clientId) : ''}
-
-  <div class="mt-8">${adminBillingInfoFormHTML()}</div>`;
+  ${clientId ? billingHistoryHTML(clientId) : ''}`;
 }
 
 function billingHistoryHTML(clientId){
-  const c = db.clients.find(x=>x.id===clientId);
+  const histSel = state.historyClientId || clientId;   // 'all' = todos los clientes
+  const isAll = histSel === 'all';
+  const c = db.clients.find(x=>x.id===histSel);
+  const clientName = (id) => db.clients.find(x=>x.id===id)?.name || '—';
+  const sortedClients = [...db.clients].sort((a,b)=>a.name.localeCompare(b.name,'es',{sensitivity:'base'}));
   const fmtP = (s) => { const [y,m,d] = String(s||'').split('-'); return d ? `${d}/${m}/${y}` : '—'; };
-  const recs = (db.billingRecords||[]).filter(r=>r.clientId===clientId)
+  const recs = (db.billingRecords||[]).filter(r=>isAll || r.clientId===histSel)
     .sort((a,b)=> (b.to||'').localeCompare(a.to||'') || (b.from||'').localeCompare(a.from||''));
   const total = recs.reduce((s,r)=>s+(r.totalFacturado||0),0);
   const byYear = {};
@@ -1440,11 +1442,17 @@ function billingHistoryHTML(clientId){
   const years = Object.keys(byYear).sort((a,b)=>b.localeCompare(a));
 
   return `
-  <div class="mt-8">
-    <div class="flex flex-wrap items-end justify-between gap-2 mb-3">
-      <div>
-        <h2 class="font-l1 italic font-bold uppercase tracking-wide text-lg text-ink">Historial de facturación</h2>
-        <p class="text-ink-3 text-sm">${c ? c.name : ''} · ${recs.length} ${recs.length===1?'registro':'registros'}</p>
+  <div class="mt-10 pt-8 border-t-2 border-line">
+    <div class="flex flex-wrap items-end justify-between gap-3 mb-3">
+      <div class="flex flex-wrap items-end gap-3">
+        <div>
+          <h2 class="font-l1 italic font-bold uppercase tracking-wide text-lg text-ink">Historial de facturación</h2>
+          <p class="text-ink-3 text-sm">${isAll ? 'Todos los clientes' : (c ? c.name : '')} · ${recs.length} ${recs.length===1?'registro':'registros'}</p>
+        </div>
+        <select id="bill-history-client" class="bg-panel-2 border border-line text-ink rounded-lg px-3 py-2 text-sm">
+          <option value="all" ${isAll?'selected':''}>Todos los clientes</option>
+          ${sortedClients.map(x=>`<option value="${x.id}" ${histSel===x.id?'selected':''}>${x.name}</option>`).join('')}
+        </select>
       </div>
       <div class="bg-panel-2 border border-line rounded-xl px-4 py-2 text-right">
         <div class="text-xs text-ink-3">Total facturado acumulado</div>
@@ -1454,10 +1462,11 @@ function billingHistoryHTML(clientId){
     ${years.length>1 ? `<div class="flex flex-wrap gap-2 mb-3 text-xs">${years.map(y=>`<span class="bg-panel-2 border border-line rounded-lg px-3 py-1.5 text-ink-2"><b>${y}</b> · ${fmtMoney(byYear[y])}</span>`).join('')}</div>` : ''}
     <div class="bg-panel border border-line rounded-2xl overflow-x-auto">
       <table class="w-full text-sm">
-        <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Período</th><th class="p-3 text-right">Descuento</th><th class="p-3 text-right">Total facturado</th><th class="p-3">Factura AFIP</th><th class="p-3">Guardado</th><th class="p-3 text-right">Acciones</th></tr></thead>
+        <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line">${isAll?'<th class="p-3">Cliente</th>':''}<th class="p-3">Período</th><th class="p-3 text-right">Descuento</th><th class="p-3 text-right">Total facturado</th><th class="p-3">Factura AFIP</th><th class="p-3">Guardado</th><th class="p-3 text-right">Acciones</th></tr></thead>
         <tbody class="divide-y divide-line-soft">
-        ${recs.length===0 ? `<tr><td colspan="6" class="p-6 text-center text-ink-3">Todavía no hay facturaciones guardadas para este cliente. Usá "Guardar Total Facturado" para registrar una.</td></tr>` : recs.map(r=>`
+        ${recs.length===0 ? `<tr><td colspan="7" class="p-6 text-center text-ink-3">Todavía no hay facturaciones guardadas${isAll?'':' para este cliente'}. Usá "Guardar Total Facturado" para registrar una.</td></tr>` : recs.map(r=>`
           <tr>
+            ${isAll?`<td class="p-3 text-ink font-medium">${clientName(r.clientId)}</td>`:''}
             <td class="p-3 text-ink-2 whitespace-nowrap">${fmtP(r.from)} → ${fmtP(r.to)}</td>
             <td class="p-3 text-right text-ink-2">${r.discountPercent ? r.discountPercent+'%' : '—'}</td>
             <td class="p-3 text-right font-semibold text-ink">${fmtMoney(r.totalFacturado)}</td>
@@ -2127,6 +2136,9 @@ function afterRender(){
     if (emptyMsg) emptyMsg.classList.toggle('hidden', anyVisible || q==='');
   });
   if (state.adminView==='dashboard' && state.screen==='admin') requestAnimationFrame(renderDashboardCharts);
+
+  const histClient = document.getElementById('bill-history-client');
+  if (histClient) histClient.addEventListener('change', (e) => { state.historyClientId = e.target.value; render(); });
 
   const importInput = document.getElementById('import-backup-input');
   if (importInput) importInput.addEventListener('change', (e) => {
