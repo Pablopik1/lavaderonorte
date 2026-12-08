@@ -1132,7 +1132,7 @@ function adminClienteFicha(clientId){
   <h3 class="font-l1 italic font-bold uppercase tracking-wide text-sm text-ink-2 mb-2">Remanente actual por producto</h3>
   <div class="bg-panel border border-line rounded-2xl overflow-hidden mb-6">
     <table class="w-full text-sm">
-      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Producto</th><th class="p-3 text-right">En poder del cliente</th><th class="p-3 text-right">Precio / día ($)</th></tr></thead>
+      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Producto</th><th class="p-3 text-right">En poder del cliente</th><th class="p-3 text-right">Precio unidad ($)</th></tr></thead>
       <tbody class="divide-y divide-line-soft">
       ${db.products.map(p => {
         const custom = c.prices && c.prices[p.id] !== undefined && c.prices[p.id] !== null && c.prices[p.id] !== '';
