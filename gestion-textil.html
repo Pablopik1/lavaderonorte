@@ -1142,7 +1142,11 @@ function adminClienteFicha(clientId){
       </tbody>
     </table>
   </div>
-  <p class="text-ink-3 text-xs -mt-4 mb-6">Precio propio de este cliente. Si lo dejás vacío se usa el precio general del producto (en gris). La facturación usa estos precios automáticamente.</p>
+  <div class="flex flex-wrap items-center gap-3 -mt-3 mb-6">
+    <button id="prices-save-btn" data-act="client-prices-save" data-id="${c.id}" class="tap-btn bg-brand hover:bg-brand-soft text-white px-4 py-2 rounded-lg text-sm font-semibold">Guardar precios</button>
+    <span id="prices-dirty" class="hidden text-xs text-gold font-medium">Hay cambios sin guardar</span>
+    <p class="text-ink-3 text-xs w-full">Precio propio de este cliente. Si lo dejás vacío se usa el precio general del producto (en gris). La facturación usa estos precios automáticamente.</p>
+  </div>
 
   <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
     <h3 class="font-l1 italic font-bold uppercase tracking-wide text-sm text-ink-2">Historial de entregas y retiros</h3>
@@ -2151,18 +2155,11 @@ function afterRender(){
   if (state.adminView==='dashboard' && state.screen==='admin') requestAnimationFrame(renderDashboardCharts);
 
   document.querySelectorAll('input[data-act="client-price"]').forEach(inp => {
-    inp.addEventListener('change', async (e) => {
-      const cl = db.clients.find(x=>x.id===e.target.dataset.client);
-      if (!cl) return;
-      const raw = e.target.value.trim();
-      cl.prices = { ...(cl.prices||{}) };
-      if (raw === '' || isNaN(Number(raw))) delete cl.prices[e.target.dataset.product];
-      else cl.prices[e.target.dataset.product] = Math.max(0, Number(raw));
-      e.target.classList.toggle('border-brand', raw !== '');
-      e.target.classList.toggle('border-line', raw === '');
-      const { error } = await sb.from('clients').update({ prices: cl.prices }).eq('id', cl.id);
-      if (error){ console.error(error); toast('No se pudo guardar el precio (¿falta correr la migración de precios por cliente?)'); }
-      else toast('Precio guardado');
+    inp.addEventListener('input', () => {
+      const note = document.getElementById('prices-dirty');
+      if (note) note.classList.remove('hidden');
+      const btn = document.getElementById('prices-save-btn');
+      if (btn) btn.classList.add('ring-2','ring-brand');
     });
   });
 
@@ -2499,6 +2496,23 @@ document.addEventListener('click', (e) => {
     }
 
     /* ---- facturación (admin → cada cliente) ---- */
+    case 'client-prices-save': {
+      const cl = db.clients.find(x=>x.id===btn.dataset.id);
+      if (!cl) return;
+      const prices = {};
+      document.querySelectorAll('input[data-act="client-price"]').forEach(inp => {
+        const raw = inp.value.trim();
+        if (raw !== '' && !isNaN(Number(raw))) prices[inp.dataset.product] = Math.max(0, Number(raw));
+      });
+      cl.prices = prices;
+      toast('Guardando precios...');
+      sb.from('clients').update({ prices }).eq('id', cl.id).then(({error}) => {
+        if (error){ console.error(error); toast('No se pudo guardar los precios (¿falta correr la migración de precios por cliente?)'); return; }
+        toast('Precios guardados correctamente');
+        render();
+      });
+      break;
+    }
     case 'bill-apply': {
       state.billingClientId = document.getElementById('bill-client').value;
       state.billingFrom = document.getElementById('bill-from').value;
