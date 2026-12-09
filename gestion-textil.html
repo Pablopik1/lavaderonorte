@@ -464,24 +464,23 @@ function priceFor(client, product){
   return (v !== undefined && v !== null && v !== '' && !isNaN(Number(v))) ? Number(v) : 0;
 }
 
-// Facturación estimada: sum( stock_fin_de_dia * precio_por_dia ) por producto, en el período
+// Facturación estimada: se basa SOLO en las entregas del período (unidades entregadas × precio unitario del cliente).
+// Los retiros y el stock que el cliente conserva no intervienen.
 function computeBilling(db, clientId, from, to){
-  const timeline = clientStockTimeline(db, clientId, from, to);
-  const days = Object.keys(timeline);
-  const byProduct = {};
-  db.products.forEach(p => byProduct[p.id] = { product: p, totalUnitDays: 0, days: days.length });
   const client = db.clients.find(x=>x.id===clientId);
-  days.forEach(day => {
-    db.products.forEach(p => { byProduct[p.id].totalUnitDays += Math.max(0, timeline[day][p.id]||0); });
+  const delivered = {};
+  db.movements.filter(m => m.type==='entrega_retiro' && m.clientId===clientId && m.date>=from && m.date<=to).forEach(m => {
+    (m.items||[]).forEach(it => { delivered[it.productId] = (delivered[it.productId]||0) + (Number(it.delivered)||0); });
   });
   let total = 0;
-  const rows = Object.values(byProduct).map(r => {
-    const unitPrice = priceFor(client, r.product);
-    const subtotal = r.totalUnitDays * unitPrice;
+  const rows = db.products.map(p => {
+    const units = delivered[p.id]||0;
+    const unitPrice = priceFor(client, p);
+    const subtotal = units * unitPrice;
     total += subtotal;
-    return { name: r.product.type, unitDays: r.totalUnitDays, price: unitPrice, subtotal, avgPerDay: days.length? (r.totalUnitDays/days.length):0 };
-  }).filter(r => r.unitDays > 0);
-  return { rows, total, days: days.length };
+    return { name: p.type, units, price: unitPrice, subtotal };
+  }).filter(r => r.units > 0);
+  return { rows, total, days: dateRangeDays(from, to).length };
 }
 
 /* -------------------------------- STATE -------------------------------- */
@@ -772,12 +771,18 @@ function clientCardHTML(c){
 
 function choferStepItems(){
   const client = db.clients.find(c=>c.id===state.choferClientId);
-  const cats = ['Mantelería','Servilletería'];
-  const groupProducts = db.products;
+  // Solo se listan los productos con precio asignado a este cliente (o que el cliente tiene en su poder,
+  // para poder retirarlos). Los precios nunca se muestran en la vista del chofer.
+  const groupProducts = db.products.filter(p => priceFor(client, p) > 0 || (db.stockCliente[client.id]?.[p.id]||0) > 0 || (state.choferItems[p.id] && (state.choferItems[p.id].delivered||state.choferItems[p.id].picked)));
+  const cats = [...new Set(groupProducts.map(p=>p.category))].sort((x,y)=>{
+    const order = ['Mantelería','Servilletería'];
+    const ix = order.indexOf(x), iy = order.indexOf(y);
+    return (ix<0?99:ix) - (iy<0?99:iy) || String(x).localeCompare(String(y),'es');
+  });
   return `
   <div class="p-4 fade-in">
     <div class="bg-brand-tint border border-brand-tint rounded-xl px-4 py-3 mb-4 text-sm text-ink font-medium flex items-center gap-2">${icon('map-pin','w-4 h-4 text-brand shrink-0')} ${client.name}</div>
-    ${groupProducts.length===0 ? `<div class="text-center text-ink-3 py-10">Este cliente todavía no tiene productos cargados.</div>` : `
+    ${groupProducts.length===0 ? `<div class="text-center text-ink-3 py-10">Este cliente todavía no tiene productos con precio asignado.</div>` : `
     <div class="relative mb-4">
       ${icon('search','w-4 h-4 text-ink-3 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none')}
       <input id="chofer-item-search" type="search" placeholder="Buscar producto..." class="w-full rounded-xl bg-panel border-2 border-line text-ink placeholder:text-ink-3 pl-10 pr-4 py-2.5 outline-none focus:border-brand">
@@ -1393,7 +1398,7 @@ function adminFacturacion(){
 
   return `
   <h1 class="text-2xl font-l1 italic font-bold text-ink uppercase tracking-wide mb-1">Facturación</h1>
-  <p class="text-ink-3 text-sm mb-5">Estimación según la cantidad de productos que el cliente conserva/utiliza en el período (stock diario × precio/día). Podés ajustar el Total Facturado, descargar el PDF o emitir la factura por AFIP.</p>
+  <p class="text-ink-3 text-sm mb-5">Estimación según las unidades entregadas al cliente en el período (entregas × precio unitario). Los retiros no se tienen en cuenta. Podés ajustar el Total Facturado, descargar el PDF o emitir la factura por AFIP.</p>
 
   <div class="bg-panel border border-line rounded-2xl p-4 mb-5 flex flex-wrap gap-3 items-end text-sm">
     <div>
@@ -1408,10 +1413,10 @@ function adminFacturacion(){
   ${report ? `
   <div class="bg-panel border border-line rounded-2xl overflow-hidden mb-4">
     <table class="w-full text-sm">
-      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Producto</th><th class="p-3 text-right">Promedio Unidades</th><th class="p-3 text-right">Unidades</th><th class="p-3 text-right">$/unidad</th><th class="p-3 text-right">Subtotal</th></tr></thead>
+      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Producto</th><th class="p-3 text-right">Unidades entregadas</th><th class="p-3 text-right">$/unidad</th><th class="p-3 text-right">Subtotal</th></tr></thead>
       <tbody class="divide-y divide-line-soft">
-      ${report.rows.length===0? `<tr><td colspan="5" class="p-6 text-center text-ink-3">Sin consumo en el período.</td></tr>` : report.rows.map(r=>`
-        <tr><td class="p-3 text-ink-2">${r.name}</td><td class="p-3 text-right text-ink-2">${r.avgPerDay.toFixed(1)}</td><td class="p-3 text-right text-ink-2">${r.unitDays}</td><td class="p-3 text-right text-ink-2">${fmtMoney(r.price)}</td><td class="p-3 text-right font-semibold text-ink">${fmtMoney(r.subtotal)}</td></tr>`).join('')}
+      ${report.rows.length===0? `<tr><td colspan="4" class="p-6 text-center text-ink-3">Sin entregas en el período.</td></tr>` : report.rows.map(r=>`
+        <tr><td class="p-3 text-ink-2">${r.name}</td><td class="p-3 text-right text-ink-2">${r.units}</td><td class="p-3 text-right text-ink-2">${fmtMoney(r.price)}</td><td class="p-3 text-right font-semibold text-ink">${fmtMoney(r.subtotal)}</td></tr>`).join('')}
       </tbody>
     </table>
   </div>
@@ -1933,15 +1938,15 @@ async function downloadFacturaPDF({ clientId, from, to, discountPercent, totalFa
   if (c?.address){ y += 6; doc.setFont('helvetica','normal'); doc.setFontSize(9); doc.setTextColor(90,90,90); doc.text(c.address, marginX + 20, y); }
   y += 10;
 
-  const body = report.rows.length ? report.rows.map(r => [r.name, r.avgPerDay.toFixed(1), String(r.unitDays), fmtMoney(r.price), fmtMoney(r.subtotal)]) : [['Sin consumo en el período','-','-','-','-']];
+  const body = report.rows.length ? report.rows.map(r => [r.name, String(r.units), fmtMoney(r.price), fmtMoney(r.subtotal)]) : [['Sin entregas en el período','-','-','-']];
   doc.autoTable({
     startY: y,
     margin: { left: marginX, right: marginX },
-    head: [['Producto', 'Promedio Unidades', 'Unidades', '$/unidad', 'Subtotal']],
+    head: [['Producto', 'Unidades entregadas', '$/unidad', 'Subtotal']],
     body,
     headStyles: { fillColor: [222,42,63], textColor: 255, fontSize: 9 },
     bodyStyles: { fontSize: 9 },
-    columnStyles: { 1:{halign:'right'}, 2:{halign:'right'}, 3:{halign:'right'}, 4:{halign:'right'} },
+    columnStyles: { 1:{halign:'right'}, 2:{halign:'right'}, 3:{halign:'right'} },
   });
   y = doc.lastAutoTable.finalY + 10;
 
