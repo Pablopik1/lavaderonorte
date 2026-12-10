@@ -244,9 +244,27 @@ async function fetchDBFromSupabase(){
 
   const stockCliente = {};
   clients.forEach(c => { stockCliente[c.id] = {}; products.forEach(p => stockCliente[c.id][p.id] = 0); });
-  (stockRes.data||[]).forEach(row => { if(!stockCliente[row.client_id]) stockCliente[row.client_id] = {}; if (stockCliente[row.client_id][row.product_id] !== undefined) stockCliente[row.client_id][row.product_id] = Number(row.qty)||0; });
-
   const movements = activeMovRows.map(mapRowToMovement);
+
+  // El balance de cada cliente se calcula SIEMPRE a partir del historial de movimientos
+  // (entregado − retirado, acumulado de todos los choferes). Es la única fuente de verdad: así el
+  // número es el mismo para todos los choferes y para el administrador, aunque dos celulares
+  // trabajen a la vez. La tabla client_stock queda como copia y se repara sola si difiere.
+  movements.forEach(m => {
+    if (m.type !== 'entrega_retiro' || !stockCliente[m.clientId]) return;
+    (m.items||[]).forEach(it => {
+      if (stockCliente[m.clientId][it.productId] === undefined) return;
+      stockCliente[m.clientId][it.productId] += (Number(it.delivered)||0) - (Number(it.picked)||0);
+    });
+  });
+  const storedStock = {};
+  (stockRes.data||[]).forEach(row => { (storedStock[row.client_id] = storedStock[row.client_id] || {})[row.product_id] = Number(row.qty)||0; });
+  const stockRepair = [];
+  clients.forEach(c => products.forEach(p => {
+    const derived = stockCliente[c.id][p.id] || 0;
+    if ((storedStock[c.id]?.[p.id] || 0) !== derived) stockRepair.push({ client_id: c.id, product_id: p.id, qty: derived });
+  }));
+  if (stockRepair.length) sb.from('client_stock').upsert(stockRepair).then(({error}) => { if (error) console.error('No se pudo reparar client_stock', error); });
 
   const meta = metaRes.data
     ? { adminPin: metaRes.data.admin_pin, nextRemitoNumber: metaRes.data.next_remito_number, billingRazonSocial: metaRes.data.billing_razon_social||'', billingDireccion: metaRes.data.billing_direccion||'', billingCuit: metaRes.data.billing_cuit||'', billingTipoFactura: metaRes.data.billing_tipo_factura||'' }
