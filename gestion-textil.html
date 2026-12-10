@@ -232,7 +232,7 @@ async function fetchDBFromSupabase(){
   const trashMovRows = (movsRes.data||[]).filter(m => m.deleted_at);
 
   const mapProduct = p => ({ id:p.id, category:p.category||'', type:p.type, size:p.size||'', sku:p.sku||'', unitPricePerDay:Number(p.unit_price_per_day)||0, totalStock:Number(p.total_stock)||0, groupId:null });
-  const mapClient = c => ({ id:c.id, name:c.name, type:c.type, address:c.address, contact:c.contact, active:c.active, pin:c.pin||'', groupId:null, direct:false, cuit:c.cuit||'', razonSocial:c.razon_social||'', condicionIva:c.condicion_iva||'IVA Responsable Inscripto', prices:(c.prices && typeof c.prices==='object') ? c.prices : {} });
+  const mapClient = c => ({ id:c.id, name:c.name, type:c.type, address:c.address, contact:c.contact, active:c.active, pin:c.pin||'', groupId:null, direct:false, cuit:c.cuit||'', razonSocial:c.razon_social||'', condicionIva:c.condicion_iva||'IVA Responsable Inscripto', email:c.email||'', prices:(c.prices && typeof c.prices==='object') ? c.prices : {} });
   const mapDriver = d => ({ id:d.id, name:d.name, pin:d.pin });
 
   const products = activeProductRows.map(mapProduct);
@@ -286,7 +286,7 @@ async function syncCoreTables(db){
   tasks.push(['meta', sb.from('meta').upsert({ id:1, admin_pin: db.meta.adminPin, next_remito_number: db.meta.nextRemitoNumber, billing_razon_social: db.meta.billingRazonSocial||null, billing_direccion: db.meta.billingDireccion||null, billing_cuit: db.meta.billingCuit||null, billing_tipo_factura: db.meta.billingTipoFactura||null })]);
   if (db.admins && db.admins.length) tasks.push(['admins', sb.from('admins').upsert(db.admins.map(a=>({ id:a.id, name:a.name, pin:a.pin })))]);
   if (db.drivers.length) tasks.push(['drivers', sb.from('drivers').upsert(db.drivers.map(d=>({ id:d.id, name:d.name, pin:d.pin })))]);
-  if (db.clients.length) tasks.push(['clients', sb.from('clients').upsert(db.clients.map(c=>({ id:c.id, name:c.name, type:c.type||'', address:c.address||null, contact:c.contact||null, active:!!c.active, pin:c.pin||null, group_id:null, is_direct:false, cuit:c.cuit||null, razon_social:c.razonSocial||null, condicion_iva:c.condicionIva||null, prices: c.prices || {} })))]);
+  if (db.clients.length) tasks.push(['clients', sb.from('clients').upsert(db.clients.map(c=>({ id:c.id, name:c.name, type:c.type||'', address:c.address||null, contact:c.contact||null, active:!!c.active, pin:c.pin||null, group_id:null, is_direct:false, cuit:c.cuit||null, razon_social:c.razonSocial||null, condicion_iva:c.condicionIva||null, prices: c.prices || {}, ...(db.clients.some(x=>x.email) ? { email: c.email||null } : {}) })))]);
   if (db.products.length) tasks.push(['products', sb.from('products').upsert(db.products.map(p=>({ id:p.id, category:p.category, type:p.type, size:p.size||null, sku:p.sku||null, unit_price_per_day:p.unitPricePerDay||0, total_stock:p.totalStock||0, stock_lavadero: db.stockLavadero[p.id]||0, group_id:null })))]);
   const csRows = [];
   db.clients.forEach(c => db.products.forEach(p => csRows.push({ client_id:c.id, product_id:p.id, qty: (db.stockCliente[c.id] && db.stockCliente[c.id][p.id]) || 0 })));
@@ -1230,7 +1230,7 @@ function adminClienteFicha(clientId){
   <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-2 mb-6">
     <div>
       <h1 class="text-2xl font-l1 italic font-bold text-ink uppercase tracking-wide">${c.name}</h1>
-      <p class="text-ink-3 text-sm">${c.address} · ${c.contact}</p>
+      <p class="text-ink-3 text-sm">${c.address} · ${c.contact}${c.email ? ' · '+c.email : ''}</p>
     </div>
   </div>
 
@@ -1739,6 +1739,7 @@ function clientFormModal(client){
         <div class="grid grid-cols-2 gap-2.5">
           <div><label class="block text-xs font-semibold text-ink-3 mb-1">Nombre</label><input id="f-name" value="${client.name}" class="w-full bg-panel-2 border-2 border-line text-ink rounded-lg px-3 py-2 outline-none focus:border-brand"></div>
           <div><label class="block text-xs font-semibold text-ink-3 mb-1">Contacto</label><input id="f-contact" value="${client.contact}" class="w-full bg-panel-2 border-2 border-line text-ink rounded-lg px-3 py-2 outline-none focus:border-brand"></div>
+          <div><label class="block text-xs font-semibold text-ink-3 mb-1">Email (varios separados por coma)</label><input id="f-email" type="text" value="${client.email||''}" placeholder="correo@ejemplo.com" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>
         </div>
         <div><label class="block text-xs font-semibold text-ink-3 mb-1">Dirección</label><input id="f-address" value="${client.address}" class="w-full bg-panel-2 border-2 border-line text-ink rounded-lg px-3 py-2 outline-none focus:border-brand"></div>
         <label class="flex items-center gap-2 text-xs text-ink-2"><input type="checkbox" id="f-active" ${client.active?'checked':''}> Cliente activo</label>
@@ -2417,6 +2418,7 @@ document.addEventListener('click', (e) => {
         name: document.getElementById('f-name').value.trim() || 'Sin nombre',
         address: document.getElementById('f-address').value.trim(),
         contact: document.getElementById('f-contact').value.trim(),
+        email: document.getElementById('f-email').value.trim(),
         cuit: document.getElementById('f-cuit').value.trim(),
         razonSocial: document.getElementById('f-razon').value.trim(),
         condicionIva: document.getElementById('f-condiva').value,
