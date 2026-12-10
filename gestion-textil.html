@@ -987,6 +987,15 @@ function choferStepSignature(){
   </div>`;
 }
 
+function remitoEmailStatusHTML(){
+  const e = state.remitoEmail;
+  if (!e) return '';
+  const pill = (cls, txt, extra='') => `<div class="mt-3 inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium ${cls}">${txt}${extra}</div>`;
+  if (e.status === 'sending') return pill('bg-panel-2 border border-line text-ink-2', 'Enviando remito por email…');
+  if (e.status === 'sent') return pill('bg-mint-tint text-mint', 'Remito enviado por email a ' + e.detail);
+  if (e.status === 'noemail') return pill('bg-gold-tint text-gold', 'El cliente no tiene email cargado: no se envió el remito');
+  return pill('bg-gold-tint text-gold', (e.detail || 'No se pudo enviar el email.'), ` <button data-act="remito-resend" class="tap-btn underline">Reintentar</button>`);
+}
 function choferStepDone(){
   const m = state.lastMovement;
   const client = db.clients.find(c=>c.id===m.clientId);
@@ -995,6 +1004,7 @@ function choferStepDone(){
     <div class="w-20 h-20 rounded-full bg-mint-tint text-mint flex items-center justify-center mb-4">${icon('check','w-10 h-10')}</div>
     <h2 class="text-xl font-l1 italic font-bold text-ink">Remito #${m.remitoNumber} enviado</h2>
     <p class="text-ink-3 text-sm mt-1">${client.name} · ${fmtDateTime(m.timestamp)}</p>
+    ${remitoEmailStatusHTML()}
     <div class="w-full bg-panel border border-line rounded-2xl mt-6 p-4 text-left divide-y divide-line-soft">
       ${m.items.map(it => { const p = db.products.find(x=>x.id===it.productId); return `
         <div class="py-2 flex justify-between text-sm">
@@ -1915,7 +1925,7 @@ function loadImageAsDataURL(url){
 }
 
 // Genera y descarga el remito de un movimiento como PDF (incluye logo, firma o aviso de PIN).
-async function downloadRemitoPDF(m){
+async function downloadRemitoPDF(m, { returnBlob=false } = {}){
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit:'mm', format:'a4' });
   const c = db.clients.find(x=>x.id===m.clientId);
@@ -1986,7 +1996,35 @@ async function downloadRemitoPDF(m){
     doc.text('Confirmado con código PIN del cliente.', marginX, y + 8);
   }
 
+  if (returnBlob) return doc.output('blob');
   doc.save(`remito-${m.remitoNumber}.pdf`);
+}
+
+// Envía el remito firmado (PDF) por email a los correos del cliente, vía /api/enviar_remito (Gmail).
+async function sendRemitoEmail(mov){
+  const setStatus = (status, detail) => {
+    if (state.lastMovement && state.lastMovement.id === mov.id){
+      state.remitoEmail = { status, detail };
+      if (state.screen==='chofer' && state.choferStep==='done') render();
+    }
+  };
+  setStatus('sending');
+  try {
+    const blob = await downloadRemitoPDF(mov, { returnBlob:true });
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    let bin = ''; for (let i=0; i<buf.length; i+=0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i+0x8000));
+    const res = await fetch('/api/enviar_remito', {
+      method:'POST', headers:{ 'Content-Type':'application/json' },
+      body: JSON.stringify({ movement_id: mov.id, pdf_base64: btoa(bin) }),
+    });
+    const data = await res.json().catch(()=>({}));
+    if (data.sent) setStatus('sent', (data.to||[]).join(', '));
+    else if (data.reason === 'sin_email') setStatus('noemail');
+    else setStatus('error', data.detail || 'No se pudo enviar el email.');
+  } catch(err){
+    console.error(err);
+    setStatus('error', 'No se pudo enviar el email.');
+  }
 }
 
 // Genera y descarga la factura/reporte de facturación de un cliente como PDF, con los datos del emisor (administrador) en el membrete.
@@ -2387,10 +2425,14 @@ document.addEventListener('click', (e) => {
       const remitoNumber = db.meta.nextRemitoNumber++;
       const mov = applyMovement(db, { clientId: state.choferClientId, driverId: state.choferDriverId, items, signatureType, signatureData, remitoNumber });
       persist();
-      insertMovementRow(mov).catch(err => { console.error(err); toast('No se pudo sincronizar el remito con la nube: ' + (err.message||'')); render(); });
+      state.remitoEmail = null;
       setState({ choferStep:'done', lastMovement: mov });
+      insertMovementRow(mov)
+        .then(() => sendRemitoEmail(mov))
+        .catch(err => { console.error(err); toast('No se pudo sincronizar el remito con la nube: ' + (err.message||'')); render(); });
       break;
     }
+    case 'remito-resend': if (state.lastMovement) sendRemitoEmail(state.lastMovement); break;
     case 'chofer-new-same': setState({ choferStep:'client', choferClientId:null, choferItems:{}, choferSig:{type:'firma',dataUrl:null,pin:''} }); break;
 
     /* ---- admin nav ---- */
