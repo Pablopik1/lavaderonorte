@@ -798,8 +798,10 @@ function clientSituationHTML(clientId){
       <div class="text-xs font-l1 italic font-bold uppercase tracking-wide text-ink-3">Situación del cliente</div>
       ${last ? `<div class="text-[11px] text-ink-3">Última visita ${last.when} · ${last.driver}</div>` : ''}
     </div>
-    ${bal.holds.length ? row('En su poder', bal.holds.map(r=>pill(`${r.name} · ${r.qty}`, 'bg-panel-2 border border-line text-ink'))) : `<div class="text-xs text-ink-3 mt-2">No tiene productos en su poder.</div>`}
-    ${row('Retiros de más', bal.over.map(r=>pill(`${r.name} · ${Math.abs(r.qty)}`, 'bg-gold-tint text-gold')))}
+    ${(bal.holds.length || bal.over.length) ? row('Deuda', [
+      ...bal.holds.map(r=>pill(`${r.name} · +${r.qty}`, 'bg-panel-2 border border-line text-ink')),
+      ...bal.over.map(r=>pill(`${r.name} · −${Math.abs(r.qty)}`, 'bg-gold-tint text-gold')),
+    ]) : `<div class="text-xs text-ink-3 mt-2">Deuda: sin saldo.</div>`}
     ${last ? row('Última entrega', last.del.map(r=>pill(`${r.name} · ${r.qty}`, 'bg-cool-tint text-cool'))) : ''}
     ${last ? row('Último retiro', last.pic.map(r=>pill(`${r.name} · ${r.qty}`, 'bg-mint-tint text-mint'))) : ''}
     ${!last ? `<div class="text-xs text-ink-3 mt-2">Sin entregas ni retiros todavía.</div>` : ''}
