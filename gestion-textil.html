@@ -771,9 +771,10 @@ function clientLastVisit(clientId){
   if (!m) return null;
   const d = db.drivers.find(x=>x.id===m.driverId);
   const pn = id => db.products.find(p=>p.id===id)?.type || 'Producto';
-  const del = (m.items||[]).filter(i=>(Number(i.delivered)||0)>0).map(i=>`${i.delivered} ${pn(i.productId)}`);
-  const pic = (m.items||[]).filter(i=>(Number(i.picked)||0)>0).map(i=>`${i.picked} ${pn(i.productId)}`);
-  return { when: fmtDateTime(m.timestamp), driver: d?.name || '-', del, pic };
+  const del = (m.items||[]).filter(i=>(Number(i.delivered)||0)>0).map(i=>({ name:pn(i.productId), qty:Number(i.delivered) }));
+  const pic = (m.items||[]).filter(i=>(Number(i.picked)||0)>0).map(i=>({ name:pn(i.productId), qty:Number(i.picked) }));
+  const dt = new Date(m.timestamp);
+  return { when: dt.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'}), driver: d?.name || '-', del, pic };
 }
 function clientCardHTML(c){
   const bal = clientBalance(c.id);
@@ -790,20 +791,18 @@ function clientCardHTML(c){
 function clientSituationHTML(clientId){
   const bal = clientBalance(clientId);
   const last = clientLastVisit(clientId);
-  const heldHTML = bal.holds.length
-    ? `<div class="flex flex-wrap gap-1.5">${bal.holds.map(r=>`<span class="bg-panel-2 border border-line rounded-lg px-2 py-1 text-xs text-ink-2">${r.name} <b class="text-ink">${r.qty}</b></span>`).join('')}</div>`
-    : `<div class="text-xs text-ink-3">No tiene productos en su poder.</div>`;
-  const overHTML = bal.over.length
-    ? `<div class="mt-3 rounded-lg border border-gold bg-gold-tint px-3 py-2 text-xs text-ink">
-        <div class="font-semibold text-gold mb-1">Retiros de más (se retiró más de lo entregado)</div>
-        ${bal.over.map(r=>`<div>${r.name}: <b>${Math.abs(r.qty)}</b> de más</div>`).join('')}
-      </div>` : '';
-  const lastHTML = last
-    ? `<div class="mt-3 text-xs text-ink-3">Última visita: <b class="text-ink-2">${last.when}</b> · ${last.driver}${last.del.length?`<br>Entregó: ${last.del.join(', ')}`:''}${last.pic.length?`<br>Retiró: ${last.pic.join(', ')}`:''}</div>`
-    : `<div class="mt-3 text-xs text-ink-3">Todavía no hay entregas ni retiros con este cliente.</div>`;
+  const pill = (txt, cls) => `<span class="rounded-full px-2.5 py-1 text-xs font-medium ${cls}">${txt}</span>`;
+  const row = (label, pills) => pills.length ? `<div class="flex flex-wrap items-center gap-1.5 mt-2"><span class="text-[11px] uppercase tracking-wide text-ink-3 w-full">${label}</span>${pills.join('')}</div>` : '';
   return `<div class="bg-panel border border-line rounded-2xl p-4 mb-4">
-    <div class="text-xs font-l1 italic font-bold uppercase tracking-wide text-ink-3 mb-2">Situación del cliente</div>
-    ${heldHTML}${overHTML}${lastHTML}
+    <div class="flex items-center justify-between">
+      <div class="text-xs font-l1 italic font-bold uppercase tracking-wide text-ink-3">Situación del cliente</div>
+      ${last ? `<div class="text-[11px] text-ink-3">Última visita ${last.when} · ${last.driver}</div>` : ''}
+    </div>
+    ${bal.holds.length ? row('En su poder', bal.holds.map(r=>pill(`${r.name} · ${r.qty}`, 'bg-panel-2 border border-line text-ink'))) : `<div class="text-xs text-ink-3 mt-2">No tiene productos en su poder.</div>`}
+    ${row('Retiros de más', bal.over.map(r=>pill(`${r.name} · ${Math.abs(r.qty)}`, 'bg-gold-tint text-gold')))}
+    ${last ? row('Última entrega', last.del.map(r=>pill(`${r.name} · ${r.qty}`, 'bg-cool-tint text-cool'))) : ''}
+    ${last ? row('Último retiro', last.pic.map(r=>pill(`${r.name} · ${r.qty}`, 'bg-mint-tint text-mint'))) : ''}
+    ${!last ? `<div class="text-xs text-ink-3 mt-2">Sin entregas ni retiros todavía.</div>` : ''}
   </div>`;
 }
 
