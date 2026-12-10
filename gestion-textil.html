@@ -47,6 +47,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
 <style>
+  html, body { overscroll-behavior-x: none; }
   :root{
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --bg: #060607; --bg-2: #0b0b0e;
@@ -528,12 +529,17 @@ function persist(){
 }
 
 /* -------------------------------- RENDER ROOT -------------------------------- */
+let _lastViewKey = null;
 function render(){
   const app = document.getElementById('app');
+  const viewKey = state.screen + ':' + (state.screen==='chofer' ? state.choferStep : '');
+  const viewChanged = _lastViewKey !== null && viewKey !== _lastViewKey;
+  _lastViewKey = viewKey;
   if (state.screen === 'login') app.innerHTML = renderLogin();
   else if (state.screen === 'chofer') app.innerHTML = renderChofer();
   else if (state.screen === 'admin') app.innerHTML = renderAdmin();
   afterRender();
+  if (viewChanged){ window.scrollTo(0, 0); document.documentElement.scrollTop = 0; document.body.scrollTop = 0; }
   if (state.toast){ showToastEl(state.toast); state.toast = null; }
 }
 
@@ -545,6 +551,40 @@ function showToastEl(msg){
   setTimeout(()=> el.remove(), 2200);
 }
 function toast(msg){ state.toast = msg; }
+
+/* ---- Navegación del chofer: volver al paso anterior ---- */
+function choferGoBack(){
+  const order = ['driver','client','items','summary','signature'];
+  const i = order.indexOf(state.choferStep);
+  setState({ choferStep: i>0 ? order[i-1] : 'driver' });
+}
+// Pasos desde los que el swipe a la derecha vuelve a la pantalla anterior (no desde la elección de chofer ni la pantalla final).
+const SWIPE_BACK_STEPS = ['client','items','summary','signature'];
+function swipeBackAllowed(){
+  return state.screen==='chofer' && SWIPE_BACK_STEPS.includes(state.choferStep) && !document.querySelector('#modal-root > *');
+}
+(function setupChoferNavigation(){
+  // 1) Swipe horizontal hacia la derecha dentro de la app
+  let sx=0, sy=0, st=0, track=false;
+  document.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    sx = t.clientX; sy = t.clientY; st = Date.now();
+    // no interferir con la firma, inputs ni zonas con scroll horizontal
+    track = swipeBackAllowed() && e.touches.length===1 && !e.target.closest('canvas, input, textarea, select, .overflow-x-auto');
+  }, { passive:true });
+  document.addEventListener('touchend', (e) => {
+    if (!track) return; track = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - sx, dy = Math.abs(t.clientY - sy);
+    if (dx > 80 && dy < dx/2 && (Date.now()-st) < 700 && swipeBackAllowed()) choferGoBack();
+  }, { passive:true });
+  // 2) El gesto "atrás" del sistema (Android/Chrome) vuelve al paso anterior en vez de salir de la página
+  try { history.replaceState({ app:true }, ''); history.pushState({ app:true }, ''); } catch(e){}
+  window.addEventListener('popstate', () => {
+    try { history.pushState({ app:true }, ''); } catch(e){}
+    if (swipeBackAllowed()) choferGoBack();
+  });
+})();
 
 /* ============================== ICONS (flat, Lucide) ============================== */
 function icon(name, cls){
@@ -778,7 +818,9 @@ function clientLastVisit(clientId){
 }
 function clientCardHTML(c){
   const bal = clientBalance(c.id);
-  const badge = (bal.totalHeld>0 || bal.over.length) ? `<span class="shrink-0 ml-2 text-xs font-semibold rounded-full px-2.5 py-1 ${bal.over.length?'bg-gold-tint text-gold':'bg-panel-2 text-ink-2 border border-line'}">${bal.totalHeld>0 ? bal.totalHeld+' en su poder' : ''}${bal.over.length ? (bal.totalHeld>0?' · ':'')+'revisar' : ''}</span>` : '';
+  const net = bal.totalHeld - bal.over.reduce((t,r)=>t+Math.abs(r.qty),0);
+  const label = net>0 ? `+${net}` : (net<0 ? `−${Math.abs(net)}` : '0');
+  const badge = `<span class="shrink-0 ml-2 text-xs font-semibold rounded-full px-2.5 py-1 ${bal.over.length?'bg-gold-tint text-gold':'bg-panel-2 text-ink-2 border border-line'}">${label}</span>`;
   return `<button data-act="pick-client" data-id="${c.id}" data-name="${c.name.toLowerCase()}" class="client-item tap-btn w-full bg-panel border border-line rounded-2xl p-4 flex items-center justify-between active:scale-[.98] transition text-left">
     <div>
       <div class="font-semibold text-ink">${c.name}</div>
@@ -798,10 +840,10 @@ function clientSituationHTML(clientId){
       <div class="text-xs font-l1 italic font-bold uppercase tracking-wide text-ink-3">Situación del cliente</div>
       ${last ? `<div class="text-[11px] text-ink-3">Última visita ${last.when} · ${last.driver}</div>` : ''}
     </div>
-    ${(bal.holds.length || bal.over.length) ? row('Deuda', [
+    ${(bal.holds.length || bal.over.length) ? row('Balance', [
       ...bal.holds.map(r=>pill(`${r.name} · +${r.qty}`, 'bg-panel-2 border border-line text-ink')),
       ...bal.over.map(r=>pill(`${r.name} · −${Math.abs(r.qty)}`, 'bg-gold-tint text-gold')),
-    ]) : `<div class="text-xs text-ink-3 mt-2">Deuda: sin saldo.</div>`}
+    ]) : `<div class="text-xs text-ink-3 mt-2">Balance: sin saldo.</div>`}
     ${last ? row('Última entrega', last.del.map(r=>pill(`${r.name} · ${r.qty}`, 'bg-cool-tint text-cool'))) : ''}
     ${last ? row('Último retiro', last.pic.map(r=>pill(`${r.name} · ${r.qty}`, 'bg-mint-tint text-mint'))) : ''}
     ${!last ? `<div class="text-xs text-ink-3 mt-2">Sin entregas ni retiros todavía.</div>` : ''}
@@ -2295,12 +2337,7 @@ document.addEventListener('click', (e) => {
     }
     /* ---- chofer ---- */
     case 'chofer-exit': setState({ screen:'login' }); break;
-    case 'chofer-back': {
-      const order = ['driver','client','items','summary','signature'];
-      const i = order.indexOf(state.choferStep);
-      setState({ choferStep: i>0 ? order[i-1] : 'driver' });
-      break;
-    }
+    case 'chofer-back': choferGoBack(); break;
     case 'pick-driver': askDriverPin(btn.dataset.id); break;
     case 'pick-client': setState({ choferClientId: btn.dataset.id, choferStep:'items' }); break;
     case 'chofer-to-items': setState({ choferStep:'items' }); break;
