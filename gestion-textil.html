@@ -759,14 +759,52 @@ function choferStepClient(){
     </div>
   </div>`;
 }
+// Saldo del cliente por producto (entregado - retirado), sin importar qué chofer hizo cada movimiento.
+function clientBalance(clientId){
+  const st = db.stockCliente[clientId] || {};
+  const rows = db.products.map(p => ({ name:p.type, qty: Number(st[p.id])||0 })).filter(r => r.qty !== 0);
+  const holds = rows.filter(r=>r.qty>0), over = rows.filter(r=>r.qty<0);
+  return { holds, over, totalHeld: holds.reduce((s,r)=>s+r.qty,0) };
+}
+function clientLastVisit(clientId){
+  const m = db.movements.filter(x=>x.type==='entrega_retiro' && x.clientId===clientId).sort((a,b)=>b.timestamp.localeCompare(a.timestamp))[0];
+  if (!m) return null;
+  const d = db.drivers.find(x=>x.id===m.driverId);
+  const pn = id => db.products.find(p=>p.id===id)?.type || 'Producto';
+  const del = (m.items||[]).filter(i=>(Number(i.delivered)||0)>0).map(i=>`${i.delivered} ${pn(i.productId)}`);
+  const pic = (m.items||[]).filter(i=>(Number(i.picked)||0)>0).map(i=>`${i.picked} ${pn(i.productId)}`);
+  return { when: fmtDateTime(m.timestamp), driver: d?.name || '-', del, pic };
+}
 function clientCardHTML(c){
+  const bal = clientBalance(c.id);
+  const badge = (bal.totalHeld>0 || bal.over.length) ? `<span class="shrink-0 ml-2 text-xs font-semibold rounded-full px-2.5 py-1 ${bal.over.length?'bg-gold-tint text-gold':'bg-panel-2 text-ink-2 border border-line'}">${bal.totalHeld>0 ? bal.totalHeld+' en su poder' : ''}${bal.over.length ? (bal.totalHeld>0?' · ':'')+'revisar' : ''}</span>` : '';
   return `<button data-act="pick-client" data-id="${c.id}" data-name="${c.name.toLowerCase()}" class="client-item tap-btn w-full bg-panel border border-line rounded-2xl p-4 flex items-center justify-between active:scale-[.98] transition text-left">
     <div>
       <div class="font-semibold text-ink">${c.name}</div>
       <div class="text-xs text-ink-3">${c.address}</div>
     </div>
-    <span class="text-brand">${icon('chevron-right','w-5 h-5')}</span>
+    <span class="flex items-center">${badge}<span class="text-brand">${icon('chevron-right','w-5 h-5')}</span></span>
   </button>`;
+}
+
+function clientSituationHTML(clientId){
+  const bal = clientBalance(clientId);
+  const last = clientLastVisit(clientId);
+  const heldHTML = bal.holds.length
+    ? `<div class="flex flex-wrap gap-1.5">${bal.holds.map(r=>`<span class="bg-panel-2 border border-line rounded-lg px-2 py-1 text-xs text-ink-2">${r.name} <b class="text-ink">${r.qty}</b></span>`).join('')}</div>`
+    : `<div class="text-xs text-ink-3">No tiene productos en su poder.</div>`;
+  const overHTML = bal.over.length
+    ? `<div class="mt-3 rounded-lg border border-gold bg-gold-tint px-3 py-2 text-xs text-ink">
+        <div class="font-semibold text-gold mb-1">Retiros de más (se retiró más de lo entregado)</div>
+        ${bal.over.map(r=>`<div>${r.name}: <b>${Math.abs(r.qty)}</b> de más</div>`).join('')}
+      </div>` : '';
+  const lastHTML = last
+    ? `<div class="mt-3 text-xs text-ink-3">Última visita: <b class="text-ink-2">${last.when}</b> · ${last.driver}${last.del.length?`<br>Entregó: ${last.del.join(', ')}`:''}${last.pic.length?`<br>Retiró: ${last.pic.join(', ')}`:''}</div>`
+    : `<div class="mt-3 text-xs text-ink-3">Todavía no hay entregas ni retiros con este cliente.</div>`;
+  return `<div class="bg-panel border border-line rounded-2xl p-4 mb-4">
+    <div class="text-xs font-l1 italic font-bold uppercase tracking-wide text-ink-3 mb-2">Situación del cliente</div>
+    ${heldHTML}${overHTML}${lastHTML}
+  </div>`;
 }
 
 function choferStepItems(){
@@ -782,6 +820,7 @@ function choferStepItems(){
   return `
   <div class="p-4 fade-in">
     <div class="bg-brand-tint border border-brand-tint rounded-xl px-4 py-3 mb-4 text-sm text-ink font-medium flex items-center gap-2">${icon('map-pin','w-4 h-4 text-brand shrink-0')} ${client.name}</div>
+    ${clientSituationHTML(client.id)}
     ${groupProducts.length===0 ? `<div class="text-center text-ink-3 py-10">Este cliente todavía no tiene productos con precio asignado.</div>` : `
     <div class="relative mb-4">
       ${icon('search','w-4 h-4 text-ink-3 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none')}
@@ -811,7 +850,7 @@ function itemRowHTML(p){
     <div class="flex justify-between items-start mb-3">
       <div>
         <div class="font-semibold text-ink text-sm">${p.type}</div>
-        <div class="text-xs text-ink-3">Remanente cliente: <b class="text-ink-2">${remanente}</b> · En lavadero: ${disponibleLavadero}</div>
+        <div class="text-xs text-ink-3">Remanente cliente: <b class="${remanente<0?'text-gold':'text-ink-2'}">${remanente}</b>${remanente<0?' (retirado de más)':''} · En lavadero: ${disponibleLavadero}</div>
       </div>
     </div>
     <div class="grid grid-cols-2 gap-3">
