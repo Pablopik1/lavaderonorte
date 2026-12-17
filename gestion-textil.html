@@ -483,6 +483,12 @@ function priceFor(client, product){
   return (v !== undefined && v !== null && v !== '' && !isNaN(Number(v))) ? Number(v) : 0;
 }
 
+// ¿El producto está habilitado para este cliente? (tiene un precio cargado, aunque sea $0 a la espera del precio definitivo)
+function hasPriceFor(client, product){
+  const v = client && client.prices ? client.prices[product.id] : undefined;
+  return v !== undefined && v !== null && v !== '' && !isNaN(Number(v));
+}
+
 // Facturación estimada: se basa SOLO en las entregas del período (unidades entregadas × precio unitario del cliente).
 // Los retiros y el stock que el cliente conserva no intervienen.
 function computeBilling(db, clientId, from, to){
@@ -572,12 +578,13 @@ function toast(msg){ state.toast = msg; }
 
 /* ---- Navegación del chofer: volver al paso anterior ---- */
 function choferGoBack(){
+  if (state.choferStep === 'movements'){ setState({ choferStep:'client' }); return; }
   const order = ['driver','client','items','summary','signature'];
   const i = order.indexOf(state.choferStep);
   setState({ choferStep: i>0 ? order[i-1] : 'driver' });
 }
 // Pasos desde los que el swipe a la derecha vuelve a la pantalla anterior (no desde la elección de chofer ni la pantalla final).
-const SWIPE_BACK_STEPS = ['client','items','summary','signature'];
+const SWIPE_BACK_STEPS = ['client','items','summary','signature','movements'];
 function swipeBackAllowed(){
   return state.screen==='chofer' && SWIPE_BACK_STEPS.includes(state.choferStep) && !document.querySelector('#modal-root > *');
 }
@@ -764,6 +771,7 @@ function renderChofer(){
   else if (state.choferStep === 'summary') body = choferStepSummary();
   else if (state.choferStep === 'signature') body = choferStepSignature();
   else if (state.choferStep === 'done') body = choferStepDone();
+  else if (state.choferStep === 'movements') body = choferStepMovements();
 
   const showBack = !['driver','done'].includes(state.choferStep);
 
@@ -780,7 +788,7 @@ function renderChofer(){
           <button data-act="chofer-exit" class="tap-btn text-ink-3 text-sm">Salir</button>
         </div>
       </div>
-      ${progress}
+      ${state.choferStep==='movements' ? '' : progress}
     </div>
     <div class="flex-1 overflow-y-auto pb-28">${body}</div>
     <div id="modal-root"></div>
@@ -788,7 +796,7 @@ function renderChofer(){
 }
 
 function choferStepTitle(){
-  return { driver:'¿Quién sos?', client:'Elegí el cliente', items:'Cantidades', summary:'Revisar remito', signature:'Firma / PIN', done:'¡Listo!' }[state.choferStep];
+  return { driver:'¿Quién sos?', client:'Elegí el cliente', items:'Cantidades', summary:'Revisar remito', signature:'Firma / PIN', done:'¡Listo!', movements:'Movimientos' }[state.choferStep];
 }
 
 function choferStepDriver(){
@@ -811,6 +819,7 @@ function choferStepClient(){
       <span class="text-ink-2">Chofer: <b>${driver.name}</b></span>
       <button data-act="chofer-forget-driver" class="tap-btn text-brand font-medium">¿No sos vos? Cambiar</button>
     </div>` : ''}
+ <button data-act="chofer-open-movements" class="tap-btn w-full mb-3 rounded-xl bg-panel-2 border border-line text-ink-2 font-semibold px-4 py-3 inline-flex items-center justify-center gap-2">${icon('receipt','w-4 h-4')} Ver movimientos y balances</button>
     <input id="client-search" placeholder="Buscar cliente..." class="w-full mb-3 rounded-xl bg-panel border-2 border-line text-ink placeholder:text-ink-3 px-4 py-3 text-base outline-none focus:border-brand">
     <div id="client-list" class="space-y-2">
       ${clients.map(c => clientCardHTML(c)).join('')}
@@ -872,7 +881,7 @@ function choferStepItems(){
   const client = db.clients.find(c=>c.id===state.choferClientId);
   // Solo se listan los productos con precio asignado a este cliente (o que el cliente tiene en su poder,
   // para poder retirarlos). Los precios nunca se muestran en la vista del chofer.
-  const groupProducts = db.products.filter(p => priceFor(client, p) > 0 || (db.stockCliente[client.id]?.[p.id]||0) > 0 || (state.choferItems[p.id] && (state.choferItems[p.id].delivered||state.choferItems[p.id].picked)));
+  const groupProducts = db.products.filter(p => hasPriceFor(client, p) || (db.stockCliente[client.id]?.[p.id]||0) > 0 || (state.choferItems[p.id] && (state.choferItems[p.id].delivered||state.choferItems[p.id].picked)));
   const cats = [...new Set(groupProducts.map(p=>p.category))].sort((x,y)=>{
     const order = ['Mantelería','Servilletería'];
     const ix = order.indexOf(x), iy = order.indexOf(y);
@@ -996,6 +1005,71 @@ function remitoEmailStatusHTML(){
   if (e.status === 'noemail') return pill('bg-gold-tint text-gold', 'El cliente no tiene email cargado: no se envió el remito');
   return pill('bg-gold-tint text-gold', (e.detail || 'No se pudo enviar el email.'), ` <button data-act="remito-resend" class="tap-btn underline">Reintentar</button>`);
 }
+/* ---- Movimientos y balances (vista del chofer; sin precios) ---- */
+function choferStepMovements(){
+  const view = state.movView || 'movs';
+  const clientFilter = state.movClient || '';
+  const limit = state.movLimit || 30;
+  const clients = db.clients.filter(c=>c.active).sort((a,b)=>a.name.localeCompare(b.name,'es',{sensitivity:'base'}));
+  const pill = (txt, cls) => `<span class="rounded-full px-2.5 py-1 text-xs font-medium ${cls}">${txt}</span>`;
+  const pn = id => db.products.find(p=>p.id===id)?.type || 'Producto';
+  const toggle = `<div class="flex bg-panel-2 border border-line rounded-xl p-1 mb-3 text-sm">
+    <button data-act="mov-view" data-view="movs" class="tap-btn flex-1 py-2 rounded-lg font-semibold ${view==='movs'?'bg-brand text-white':'text-ink-3'}">Movimientos</button>
+    <button data-act="mov-view" data-view="balance" class="tap-btn flex-1 py-2 rounded-lg font-semibold ${view==='balance'?'bg-brand text-white':'text-ink-3'}">Balance por cliente</button>
+  </div>
+  <select id="chofer-mov-client" class="w-full mb-4 rounded-xl bg-panel border-2 border-line text-ink px-3 py-2.5 outline-none focus:border-brand">
+    <option value="">Todos los clientes</option>
+    ${clients.map(c=>`<option value="${c.id}" ${clientFilter===c.id?'selected':''}>${c.name}</option>`).join('')}
+  </select>`;
+
+  if (view === 'balance'){
+    const list = clients.filter(c => !clientFilter || c.id===clientFilter);
+    return `<div class="p-4 fade-in">${toggle}
+      <div class="space-y-3">
+      ${list.map(c => {
+        const bal = clientBalance(c.id);
+        const net = bal.totalHeld - bal.over.reduce((t,r)=>t+Math.abs(r.qty),0);
+        const label = net>0 ? `+${net}` : (net<0 ? `−${Math.abs(net)}` : '0');
+        const pills = [
+          ...bal.holds.map(r=>pill(`${r.name} · +${r.qty}`, 'bg-panel-2 border border-line text-ink')),
+          ...bal.over.map(r=>pill(`${r.name} · −${Math.abs(r.qty)}`, 'bg-gold-tint text-gold')),
+        ];
+        return `<div class="bg-panel border border-line rounded-2xl p-4">
+          <div class="flex items-center justify-between">
+            <div class="font-semibold text-ink">${c.name}</div>
+            <span class="text-xs font-semibold rounded-full px-2.5 py-1 ${bal.over.length?'bg-gold-tint text-gold':'bg-panel-2 text-ink-2 border border-line'}">${label}</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5 mt-2">${pills.length ? pills.join('') : '<span class="text-xs text-ink-3">Sin saldo</span>'}</div>
+        </div>`;
+      }).join('')}
+      </div></div>`;
+  }
+
+  const all = db.movements.filter(m => m.type==='entrega_retiro' && (!clientFilter || m.clientId===clientFilter))
+    .sort((a,b)=>b.timestamp.localeCompare(a.timestamp));
+  const shown = all.slice(0, limit);
+  return `<div class="p-4 fade-in">${toggle}
+    ${shown.length===0 ? `<div class="text-center text-ink-3 py-10">Todavía no hay movimientos.</div>` : `<div class="space-y-3">
+    ${shown.map(m => {
+      const c = db.clients.find(x=>x.id===m.clientId);
+      const d = db.drivers.find(x=>x.id===m.driverId);
+      const del = (m.items||[]).filter(i=>(Number(i.delivered)||0)>0).map(i=>pill(`${pn(i.productId)} · ${i.delivered}`, 'bg-cool-tint text-cool'));
+      const pic = (m.items||[]).filter(i=>(Number(i.picked)||0)>0).map(i=>pill(`${pn(i.productId)} · ${i.picked}`, 'bg-mint-tint text-mint'));
+      return `<div class="bg-panel border border-line rounded-2xl p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div class="font-semibold text-ink">${c?.name || '(cliente eliminado)'}</div>
+          <div class="text-[11px] text-ink-3 text-right shrink-0">Remito #${m.remitoNumber ?? '-'}<br>${fmtDateTime(m.timestamp)}</div>
+        </div>
+        <div class="text-xs text-ink-3 mt-0.5">Chofer: ${d?.name || '-'}</div>
+        ${del.length ? `<div class="mt-2"><div class="text-[11px] uppercase tracking-wide text-ink-3 mb-1">Entregó</div><div class="flex flex-wrap gap-1.5">${del.join('')}</div></div>` : ''}
+        ${pic.length ? `<div class="mt-2"><div class="text-[11px] uppercase tracking-wide text-ink-3 mb-1">Retiró</div><div class="flex flex-wrap gap-1.5">${pic.join('')}</div></div>` : ''}
+      </div>`;
+    }).join('')}
+    </div>
+    ${all.length > shown.length ? `<button data-act="mov-more" class="tap-btn w-full mt-4 rounded-xl bg-panel-2 border border-line text-ink-2 font-semibold py-3">Ver más (${all.length - shown.length})</button>` : ''}`}
+  </div>`;
+}
+
 function choferStepDone(){
   const m = state.lastMovement;
   const client = db.clients.find(c=>c.id===m.clientId);
@@ -2307,6 +2381,9 @@ function afterRender(){
     });
   });
 
+  const movClient = document.getElementById('chofer-mov-client');
+  if (movClient) movClient.addEventListener('change', (e) => { state.movClient = e.target.value; state.movLimit = 30; render(); });
+
   const histClient = document.getElementById('bill-history-client');
   if (histClient) histClient.addEventListener('change', (e) => { state.historyClientId = e.target.value; render(); });
 
@@ -2432,6 +2509,9 @@ document.addEventListener('click', (e) => {
         .catch(err => { console.error(err); toast('No se pudo sincronizar el remito con la nube: ' + (err.message||'')); render(); });
       break;
     }
+    case 'chofer-open-movements': setState({ choferStep:'movements', movView:'movs', movClient:'', movLimit:30 }); break;
+    case 'mov-view': setState({ movView: btn.dataset.view, movLimit:30 }); break;
+    case 'mov-more': setState({ movLimit: (state.movLimit||30) + 30 }); break;
     case 'remito-resend': if (state.lastMovement) sendRemitoEmail(state.lastMovement); break;
     case 'chofer-new-same': setState({ choferStep:'client', choferClientId:null, choferItems:{}, choferSig:{type:'firma',dataUrl:null,pin:''} }); break;
 
