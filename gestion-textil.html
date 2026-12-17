@@ -1022,29 +1022,6 @@ function choferStepMovements(){
     ${clients.map(c=>`<option value="${c.id}" ${clientFilter===c.id?'selected':''}>${c.name}</option>`).join('')}
   </select>`;
 
-  if (view === 'balance'){
-    const list = clients.filter(c => !clientFilter || c.id===clientFilter);
-    return `<div class="p-4 fade-in">${toggle}
-      <div class="space-y-3">
-      ${list.map(c => {
-        const bal = clientBalance(c.id);
-        const net = bal.totalHeld - bal.over.reduce((t,r)=>t+Math.abs(r.qty),0);
-        const label = net>0 ? `+${net}` : (net<0 ? `−${Math.abs(net)}` : '0');
-        const pills = [
-          ...bal.holds.map(r=>pill(`${r.name} · +${r.qty}`, 'bg-panel-2 border border-line text-ink')),
-          ...bal.over.map(r=>pill(`${r.name} · −${Math.abs(r.qty)}`, 'bg-gold-tint text-gold')),
-        ];
-        return `<div class="bg-panel border border-line rounded-2xl p-4">
-          <div class="flex items-center justify-between">
-            <div class="font-semibold text-ink">${c.name}</div>
-            <span class="text-xs font-semibold rounded-full px-2.5 py-1 ${bal.over.length?'bg-gold-tint text-gold':'bg-panel-2 text-ink-2 border border-line'}">${label}</span>
-          </div>
-          <div class="flex flex-wrap gap-1.5 mt-2">${pills.length ? pills.join('') : '<span class="text-xs text-ink-3">Sin saldo</span>'}</div>
-        </div>`;
-      }).join('')}
-      </div></div>`;
-  }
-
   const from = state.movFrom || '', to = state.movTo || '';
   const today = todayStr();
   const presets = [['today','Hoy', today, today], ['week','7 días', addDays(today,-6), today], ['month','30 días', addDays(today,-29), today], ['all','Todo','','']];
@@ -1056,6 +1033,49 @@ function choferStepMovements(){
       <div><label class="block text-[11px] uppercase tracking-wide text-ink-3 mb-1">Desde</label><input type="date" id="chofer-mov-from" value="${from}" class="w-full rounded-xl bg-panel border-2 border-line text-ink px-3 py-2 outline-none focus:border-brand"></div>
       <div><label class="block text-[11px] uppercase tracking-wide text-ink-3 mb-1">Hasta</label><input type="date" id="chofer-mov-to" value="${to}" class="w-full rounded-xl bg-panel border-2 border-line text-ink px-3 py-2 outline-none focus:border-brand"></div>
     </div>`;
+  if (view === 'balance'){
+    const list = clients.filter(c => !clientFilter || c.id===clientFilter);
+    const ranged = !!(from || to);
+    return `<div class="p-4 fade-in">${toggle}${rangeUI}
+      <div class="space-y-3">
+      ${list.map(c => {
+        const bal = clientBalance(c.id);
+        const net = bal.totalHeld - bal.over.reduce((t,r)=>t+Math.abs(r.qty),0);
+        const label = net>0 ? `+${net}` : (net<0 ? `−${Math.abs(net)}` : '0');
+        const pills = [
+          ...bal.holds.map(r=>pill(`${r.name} · +${r.qty}`, 'bg-panel-2 border border-line text-ink')),
+          ...bal.over.map(r=>pill(`${r.name} · −${Math.abs(r.qty)}`, 'bg-gold-tint text-gold')),
+        ];
+        let periodHTML = '';
+        if (ranged){
+          const dl = {}, pk = {};
+          db.movements.filter(m => m.type==='entrega_retiro' && m.clientId===c.id && (!from || m.date>=from) && (!to || m.date<=to)).forEach(m => (m.items||[]).forEach(i => {
+            dl[i.productId] = (dl[i.productId]||0) + (Number(i.delivered)||0);
+            pk[i.productId] = (pk[i.productId]||0) + (Number(i.picked)||0);
+          }));
+          const dPills = Object.entries(dl).filter(([,v])=>v>0).map(([id,v])=>pill(`${pn(id)} · ${v}`, 'bg-cool-tint text-cool'));
+          const pPills = Object.entries(pk).filter(([,v])=>v>0).map(([id,v])=>pill(`${pn(id)} · ${v}`, 'bg-mint-tint text-mint'));
+          periodHTML = `<div class="mt-3 pt-3 border-t border-line-soft">
+            <div class="text-[11px] uppercase tracking-wide text-ink-3 mb-1">En el período</div>
+            ${(dPills.length||pPills.length) ? `
+              ${dPills.length ? `<div class="flex flex-wrap items-center gap-1.5 mb-1.5"><span class="text-[11px] text-ink-3 w-14">Entregó</span>${dPills.join('')}</div>` : ''}
+              ${pPills.length ? `<div class="flex flex-wrap items-center gap-1.5"><span class="text-[11px] text-ink-3 w-14">Retiró</span>${pPills.join('')}</div>` : ''}
+            ` : '<span class="text-xs text-ink-3">Sin movimientos en el período</span>'}
+          </div>`;
+        }
+        return `<div class="bg-panel border border-line rounded-2xl p-4">
+          <div class="flex items-center justify-between">
+            <div class="font-semibold text-ink">${c.name}</div>
+            <span class="text-xs font-semibold rounded-full px-2.5 py-1 ${bal.over.length?'bg-gold-tint text-gold':'bg-panel-2 text-ink-2 border border-line'}">${label}</span>
+          </div>
+          <div class="text-[11px] uppercase tracking-wide text-ink-3 mt-2 mb-1">Balance acumulado</div>
+          <div class="flex flex-wrap gap-1.5">${pills.length ? pills.join('') : '<span class="text-xs text-ink-3">Sin saldo</span>'}</div>
+          ${periodHTML}
+        </div>`;
+      }).join('')}
+      </div></div>`;
+  }
+
   const all = db.movements.filter(m => m.type==='entrega_retiro' && (!clientFilter || m.clientId===clientFilter) && (!from || m.date>=from) && (!to || m.date<=to))
     .sort((a,b)=>b.timestamp.localeCompare(a.timestamp));
   const shown = all.slice(0, limit);
