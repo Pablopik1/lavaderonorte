@@ -1784,7 +1784,21 @@ function adminCobros(){
     ${tabs.map(([id,l]) => `<button data-act="cobro-tab" data-tab="${id}" class="tap-btn flex-1 py-2 rounded-lg font-semibold ${tab===id?'bg-brand text-white':'text-ink-3'}">${l}</button>`).join('')}
   </div>
 
-  ${tab==='facturas' ? cobrosFacturasHTML(clients) : tab==='deuda' ? cobrosDeudaHTML() : cobrosPagosHTML()}`;
+  ${tab==='facturas' ? cobrosFacturasHTML(clients) : tab==='deuda' ? cobrosDeudaHTML() : cobrosPagosHTML()}
+  <input type="file" id="cobro-attach-input" accept="image/*,application/pdf" class="hidden">`;
+}
+
+// Comprobantes de pago de una factura (uno por cada pago aplicado), con opción de adjuntar si falta
+function paymentProofCellHTML(recId){
+  const pays = paymentsList().filter(p => (p.allocations||[]).some(a => a.recordId === recId))
+    .sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+  if (!pays.length) return '<span class="text-ink-3 text-xs">Sin pagos</span>';
+  return pays.map(p => {
+    const d = fmtPeriod(p.date).slice(0,5);
+    return p.proofPath
+      ? `<div><button data-act="cobro-view-proof" data-id="${p.id}" class="tap-btn text-brand font-semibold text-xs inline-flex items-center gap-1">${icon('paperclip','w-3.5 h-3.5')} Ver (${d})</button></div>`
+      : `<div><button data-act="cobro-attach" data-id="${p.id}" class="tap-btn bg-gold-tint text-gold font-semibold text-xs px-2 py-1 rounded-lg">Subir comprobante (${d})</button></div>`;
+  }).join('');
 }
 
 function invoiceFileCellHTML(r){
@@ -1876,9 +1890,9 @@ function cobrosFacturasHTML(clients){
     <table class="w-full text-sm">
       <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line">
         <th class="p-3 w-8"><input type="checkbox" data-act="cobro-toggle-all" ${allSel?'checked':''} class="w-4 h-4 accent-[#0200DD]"></th>
-        <th class="p-3">Cliente</th><th class="p-3">Período</th><th class="p-3 text-right">Facturado</th><th class="p-3 text-right">Abonado</th><th class="p-3 text-right">Saldo</th><th class="p-3">Estado</th><th class="p-3 text-right">Antigüedad</th><th class="p-3">Factura</th><th class="p-3"></th></tr></thead>
+        <th class="p-3">Cliente</th><th class="p-3">Período</th><th class="p-3 text-right">Facturado</th><th class="p-3 text-right">Abonado</th><th class="p-3 text-right">Saldo</th><th class="p-3">Estado</th><th class="p-3 text-right">Antigüedad</th><th class="p-3">Factura</th><th class="p-3">Comprobante de pago</th><th class="p-3"></th></tr></thead>
       <tbody class="divide-y divide-line-soft">
-      ${rows.length===0 ? `<tr><td colspan="10" class="p-6 text-center text-ink-3">No hay facturas para mostrar. Las facturas aparecen acá cuando guardás el Total Facturado en la sección Facturación.</td></tr>` : rows.map(({r,s}) => {
+      ${rows.length===0 ? `<tr><td colspan="11" class="p-6 text-center text-ink-3">No hay facturas para mostrar. Las facturas aparecen acá cuando guardás el Total Facturado en la sección Facturación.</td></tr>` : rows.map(({r,s}) => {
         const age = daysSince(r.to);
         return `<tr>
           <td class="p-3">${s.status!=='paid' ? `<input type="checkbox" data-act="cobro-toggle" data-id="${r.id}" ${sel.has(r.id)?'checked':''} class="w-4 h-4 accent-[#0200DD]">` : ''}</td>
@@ -1890,7 +1904,8 @@ function cobrosFacturasHTML(clients){
           <td class="p-3">${statusPill(s.status)}</td>
           <td class="p-3 text-right whitespace-nowrap ${s.status!=='paid' && age>30 ? 'text-gold font-semibold':'text-ink-3'}">${s.status==='paid' ? '—' : age+' días'}</td>
           <td class="p-3 whitespace-nowrap">${invoiceFileCellHTML(r)}</td>
-          <td class="p-3 text-right">${s.status!=='paid' ? `<button data-act="cobro-pay-one" data-id="${r.id}" class="tap-btn text-brand font-semibold text-xs">Registrar pago</button>` : ''}</td>
+          <td class="p-3 whitespace-nowrap">${paymentProofCellHTML(r.id)}</td>
+          <td class="p-3 text-right">${s.status!=='paid' ? `<button data-act="cobro-pay-one" data-id="${r.id}" class="tap-btn bg-brand hover:bg-brand-soft text-white font-semibold text-xs px-3 py-1.5 rounded-lg whitespace-nowrap">Registrar pago + comprobante</button>` : ''}</td>
         </tr>`; }).join('')}
       </tbody>
     </table>
@@ -1957,7 +1972,7 @@ function cobrosPagosHTML(){
       </tbody>
     </table>
   </div>
-  <input type="file" id="cobro-attach-input" accept="image/*,application/pdf" class="hidden">`;
+  `;
 }
 
 /* ---- Modal de registro de pago ---- */
