@@ -2038,12 +2038,12 @@ async function downloadRemitoPDF(m, { returnBlob=false } = {}){
   const marginX = 16;
   let y = 20;
 
-  // Logo: usamos siempre la versión pensada para fondo claro (la hoja del PDF es blanca).
+  // Logo azul de EasyClean para el remito (la hoja del PDF es blanca).
   let logo = null;
-  try { logo = await loadImageAsDataURL('lightversion@2x.png'); } catch(err){ console.warn('No se pudo cargar el logo para el PDF', err); }
+  try { logo = await loadImageAsDataURL('logo-remito.png'); } catch(err){ console.warn('No se pudo cargar el logo para el PDF', err); }
 
   if (logo){
-    const logoH = 15.6;
+    const logoH = 14;
     const logoW = logoH * (logo.w / logo.h);
     try { doc.addImage(logo.dataUrl, 'PNG', marginX, y - 9, logoW, logoH, undefined, 'FAST'); } catch(err){ console.warn('No se pudo incrustar el logo', err); logo = null; }
   }
@@ -2080,7 +2080,7 @@ async function downloadRemitoPDF(m, { returnBlob=false } = {}){
     margin: { left: marginX, right: marginX },
     head: [['Producto', 'Entregado', 'Retirado']],
     body,
-    headStyles: { fillColor: [222,42,63], textColor: 255, fontSize: 10 },
+    headStyles: { fillColor: [0,0,220], textColor: 255, fontSize: 10 },
     bodyStyles: { fontSize: 10 },
     columnStyles: { 1:{halign:'right'}, 2:{halign:'right'} },
   });
