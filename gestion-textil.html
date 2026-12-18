@@ -1290,7 +1290,7 @@ function clientCardsGridHTML(clients){
         <div class="flex justify-between items-start">
           <div>
             <div class="font-bold text-ink">${c.name}</div>
-            <div class="text-xs text-ink-3">${c.address||''}</div>
+            <div class="text-xs text-ink-3 break-all">${c.email ? String(c.email).split(/[;,]/).map(e=>e.trim()).filter(Boolean).join(' · ') : 'Sin email'}</div>
           </div>
           <span class="text-xs px-2 py-1 rounded-full ${c.active?'bg-mint-tint text-mint':'bg-line-soft text-ink-3'}">${c.active?'Activo':'Inactivo'}</span>
         </div>
@@ -1310,14 +1310,14 @@ function clientsTableHTML(clients){
   return `<div class="bg-panel border border-line rounded-2xl overflow-hidden">
     <div class="overflow-x-auto">
     <table class="w-full text-sm">
-      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Cliente</th><th class="p-3">Dirección</th><th class="p-3">Contacto</th><th class="p-3 text-right">Stock en su poder</th><th class="p-3">Estado</th><th class="p-3 text-right">Acciones</th></tr></thead>
+      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Cliente</th><th class="p-3">Email</th><th class="p-3">Contacto</th><th class="p-3 text-right">Stock en su poder</th><th class="p-3">Estado</th><th class="p-3 text-right">Acciones</th></tr></thead>
       <tbody class="divide-y divide-line-soft">
       ${clients.map(c => {
         const stock = db.stockCliente[c.id]||{};
         const totalC = Object.values(stock).reduce((a,b)=>a+(b||0),0);
         return `<tr data-name="${c.name.toLowerCase()}" class="admin-client-card">
           <td class="p-3 font-medium text-ink">${c.name}</td>
-          <td class="p-3 text-ink-3">${c.address||''}</td>
+          <td class="p-3 text-ink-2">${c.email ? String(c.email).split(/[;,]/).map(e=>e.trim()).filter(Boolean).join('<br>') : '<span class="text-ink-3">—</span>'}</td>
           <td class="p-3 text-ink-3">${c.contact||'-'}</td>
           <td class="p-3 text-right font-display font-bold text-brand">${totalC}</td>
           <td class="p-3"><span class="text-xs px-2 py-1 rounded-full ${c.active?'bg-mint-tint text-mint':'bg-line-soft text-ink-3'}">${c.active?'Activo':'Inactivo'}</span></td>
