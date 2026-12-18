@@ -1758,7 +1758,7 @@ function pendingInvoices(clientId){
 const fmtPeriod = (s) => { const [y,m,d] = String(s||'').split('-'); return d ? `${d}/${m}/${y}` : '—'; };
 const daysSince = (iso) => iso ? Math.max(0, Math.round((new Date(todayStr()+'T00:00:00') - new Date(iso+'T00:00:00')) / 86400000)) : 0;
 const statusPill = (st) => ({
-  unpaid:  '<span class="rounded-full px-2.5 py-1 text-xs font-semibold bg-gold-tint text-gold">Impaga</span>',
+  unpaid:  '<span class="rounded-full px-2.5 py-1 text-xs font-semibold bg-gold-tint text-gold">Pendiente</span>',
   partial: '<span class="rounded-full px-2.5 py-1 text-xs font-semibold bg-cool-tint text-cool">Pago parcial</span>',
   paid:    '<span class="rounded-full px-2.5 py-1 text-xs font-semibold bg-mint-tint text-mint">Pagada</span>',
 }[st]);
@@ -1799,6 +1799,16 @@ function paymentProofCellHTML(recId){
       ? `<div><button data-act="cobro-view-proof" data-id="${p.id}" class="tap-btn text-brand font-semibold text-xs inline-flex items-center gap-1">${icon('paperclip','w-3.5 h-3.5')} Ver (${d})</button></div>`
       : `<div><button data-act="cobro-attach" data-id="${p.id}" class="tap-btn bg-gold-tint text-gold font-semibold text-xs px-2 py-1 rounded-lg">Subir comprobante (${d})</button></div>`;
   }).join('');
+}
+
+// Estado de la factura: por defecto "Pendiente". El administrador lo cambia a "Pagada" al cobrar (abre el registro de pago con comprobante).
+function statusCellHTML(r, s){
+  if (s.status === 'paid') return `${statusPill('paid')} <button data-act="cobro-reopen" data-id="${r.id}" class="tap-btn text-ink-3 hover:text-brand text-[11px] ml-1">Reabrir</button>`;
+  const cls = s.status === 'partial' ? 'bg-cool-tint text-cool' : 'bg-gold-tint text-gold';
+  return `<select data-cobro-status="${r.id}" data-current="${s.status}" class="rounded-full px-2.5 py-1 text-xs font-semibold border-0 outline-none cursor-pointer ${cls}">
+    <option value="${s.status}" selected>${s.status==='partial' ? 'Pago parcial' : 'Pendiente'}</option>
+    <option value="paid">Marcar como pagada…</option>
+  </select>`;
 }
 
 function invoiceFileCellHTML(r){
@@ -1880,7 +1890,7 @@ function cobrosFacturasHTML(clients){
       <select id="cobro-client" class="bg-panel-2 border border-line text-ink rounded-lg px-3 py-2"><option value="">Todos</option>${clients.map(c=>`<option value="${c.id}" ${fClient===c.id?'selected':''}>${c.name}</option>`).join('')}</select></div>
     <div><label class="block text-xs text-ink-3 mb-1">Estado</label>
       <select id="cobro-status" class="bg-panel-2 border border-line text-ink rounded-lg px-3 py-2">
-        <option value="pending" ${fStatus==='pending'?'selected':''}>Pendientes (impagas y parciales)</option>
+        <option value="pending" ${fStatus==='pending'?'selected':''}>Pendientes (sin pagar y pagos parciales)</option>
         <option value="paid" ${fStatus==='paid'?'selected':''}>Pagadas</option>
         <option value="all" ${fStatus==='all'?'selected':''}>Todas</option>
       </select></div>
@@ -1901,7 +1911,7 @@ function cobrosFacturasHTML(clients){
           <td class="p-3 text-right text-ink-2">${fmtMoney(s.total)}</td>
           <td class="p-3 text-right text-ink-2">${fmtMoney(s.paid)}</td>
           <td class="p-3 text-right font-semibold ${s.saldo>0?'text-ink':'text-ink-3'}">${fmtMoney(s.saldo)}</td>
-          <td class="p-3">${statusPill(s.status)}</td>
+          <td class="p-3 whitespace-nowrap">${statusCellHTML(r, s)}</td>
           <td class="p-3 text-right whitespace-nowrap ${s.status!=='paid' && age>30 ? 'text-gold font-semibold':'text-ink-3'}">${s.status==='paid' ? '—' : age+' días'}</td>
           <td class="p-3 whitespace-nowrap">${invoiceFileCellHTML(r)}</td>
           <td class="p-3 whitespace-nowrap">${paymentProofCellHTML(r.id)}</td>
@@ -2787,6 +2797,16 @@ function afterRender(){
   const movClient = document.getElementById('chofer-mov-client');
   if (movClient) movClient.addEventListener('change', (e) => { state.movClient = e.target.value; state.movLimit = 30; render(); });
 
+  document.querySelectorAll('select[data-cobro-status]').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const recId = sel.dataset.cobroStatus;
+      if (sel.value === 'paid'){
+        sel.value = sel.dataset.current;
+        const r = (db.billingRecords||[]).find(x=>x.id===recId);
+        if (r) openPaymentModal(r.clientId, [r.id]);
+      }
+    });
+  });
   const cobroClientSel = document.getElementById('cobro-client');
   if (cobroClientSel) cobroClientSel.addEventListener('change', (e) => { state.cobroClient = e.target.value; state.cobroSel = []; render(); });
   const cobroStatusSel = document.getElementById('cobro-status');
@@ -3177,6 +3197,21 @@ document.addEventListener('click', (e) => {
     case 'invoice-attach': openInvoiceAttachModal(btn.dataset.id); break;
     case 'invoice-attach-save': saveInvoiceAttach(btn.dataset.id); break;
     case 'invoice-view': { const r = (db.billingRecords||[]).find(x=>x.id===btn.dataset.id); if (r) viewStoredFile(r.afipPdfPath); break; }
+    case 'cobro-reopen': {
+      const recId = btn.dataset.id;
+      const pays = paymentsList().filter(p => (p.allocations||[]).some(a => a.recordId === recId));
+      const exclusive = pays.every(p => (p.allocations||[]).every(a => a.recordId === recId));
+      if (!exclusive){ toast('Esos pagos cubren varias facturas: eliminá el pago desde la pestaña Pagos registrados'); render(); return; }
+      confirmModal('¿Volver esta factura a Pendiente? Se eliminan los pagos registrados para ella.', async () => {
+        for (const p of pays){
+          if (p.proofPath) sb.storage.from('facturas').remove([p.proofPath]).then(()=>{});
+          const r = await sb.from('payments').delete().eq('id', p.id);
+          if (r.error){ toast('No se pudo reabrir la factura'); render(); return; }
+        }
+        db.payments = paymentsList().filter(p => !pays.some(x=>x.id===p.id));
+        toast('Factura vuelta a Pendiente'); render();
+      }); break;
+    }
     case 'cobro-tab': setState({ cobroTab: btn.dataset.tab }); break;
     case 'cobro-toggle': {
       const id = btn.dataset.id; const sel = new Set(state.cobroSel||[]);
