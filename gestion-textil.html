@@ -223,6 +223,13 @@ async function fetchDBFromSupabase(){
     if (error) throw error;
     billingRecords = (data||[]).filter(r => r.client_id).map(r => ({ id:r.id, clientId:r.client_id||null, from:r.period_from, to:r.period_to, discountPercent:Number(r.discount_percent)||0, totalFacturado:Number(r.total_facturado)||0, updatedAt:r.updated_at, pdfPath:r.pdf_path||null, afipNumero:r.afip_numero||null, afipCae:r.afip_cae||null, afipPdfPath:r.afip_pdf_path||null }));
   } catch(err) { console.warn('billing_records no disponible todavía (¿falta correr la migración?)', err); }
+  // payments es opcional (tabla nueva): si todavía no se corrió la migración, no rompe el boot.
+  let payments = [];
+  try {
+    const { data, error } = await sb.from('payments').select('*');
+    if (error) throw error;
+    payments = (data||[]).map(r => ({ id:r.id, clientId:r.client_id, date:r.date, amount:Number(r.amount)||0, method:r.method||'', note:r.note||'', proofPath:r.proof_path||null, allocations:Array.isArray(r.allocations)?r.allocations:[], createdAt:r.created_at }));
+  } catch(err) { console.warn('payments no disponible todavía (¿falta correr la migración?)', err); }
   const admins = (adminsRes.data||[]).map(a => ({ id:a.id, name:a.name, pin:a.pin }));
 
   const activeProductRows = (productsRes.data||[]).filter(p => !p.deleted_at);
@@ -280,7 +287,7 @@ async function fetchDBFromSupabase(){
     movements: trashMovRows.map(m => ({ ...mapRowToMovement(m), deletedAt: m.deleted_at })),
   };
 
-  return { meta, admins, drivers, clients, products, stockLavadero, stockCliente, movements, billingRecords, trash };
+  return { meta, admins, drivers, clients, products, stockLavadero, stockCliente, movements, billingRecords, payments, trash };
 }
 
 // Sube el estado completo (menos movimientos, que se insertan aparte) — clientes, productos, choferes, stock y meta.
@@ -1146,7 +1153,7 @@ function choferFooterHTML(){
 function renderAdmin(){
   const tabs = [
     ['dashboard','layout-dashboard','Dashboard'], ['clientes','store','Clientes'], ['productos','package','Productos'],
-    ['movimientos','receipt','Movimientos'], ['compras','shopping-cart','Compras'], ['facturacion','banknote','Facturación'],
+    ['movimientos','receipt','Movimientos'], ['compras','shopping-cart','Compras'], ['facturacion','banknote','Facturación'], ['cobros','wallet','Cobros'],
     ['papelera','trash-2','Papelera'], ['config','settings','Config']
   ];
   const trashCount = (db.trash.clients.length||0) + (db.trash.products.length||0) + (db.trash.drivers.length||0) + (db.trash.movements.length||0);
@@ -1194,6 +1201,7 @@ function adminBody(){
     case 'movimientos': return adminMovimientos();
     case 'compras': return adminCompras();
     case 'facturacion': return adminFacturacion();
+    case 'cobros': return adminCobros();
     case 'papelera': return adminPapelera();
     case 'config': return adminConfig();
     default: return '';
@@ -1725,6 +1733,282 @@ function billingHistoryHTML(clientId){
     </div>
   </div>`;
 }
+
+/* ============================== COBROS (facturas pagas / impagas) ============================== */
+const paymentsList = () => db.payments || [];
+const invoiceList = () => (db.billingRecords||[]).filter(r => r.clientId && (Number(r.totalFacturado)||0) > 0);
+function paidOf(recId){
+  let s = 0;
+  paymentsList().forEach(p => (p.allocations||[]).forEach(a => { if (a.recordId === recId) s += Number(a.amount)||0; }));
+  return s;
+}
+function invoiceState(r){
+  const total = Number(r.totalFacturado)||0, paid = paidOf(r.id), saldo = Math.max(0, total - paid);
+  const status = saldo < 0.005 ? 'paid' : (paid > 0.005 ? 'partial' : 'unpaid');
+  return { total, paid, saldo, status };
+}
+function clientCredit(clientId){
+  return paymentsList().filter(p => p.clientId === clientId)
+    .reduce((s,p) => s + (Number(p.amount)||0) - (p.allocations||[]).reduce((t,a)=>t+(Number(a.amount)||0),0), 0);
+}
+function pendingInvoices(clientId){
+  return invoiceList().filter(r => (!clientId || r.clientId === clientId) && invoiceState(r).saldo > 0.005)
+    .sort((a,b) => (a.to||'').localeCompare(b.to||'') || (a.from||'').localeCompare(b.from||''));
+}
+const fmtPeriod = (s) => { const [y,m,d] = String(s||'').split('-'); return d ? `${d}/${m}/${y}` : '—'; };
+const daysSince = (iso) => iso ? Math.max(0, Math.round((new Date(todayStr()+'T00:00:00') - new Date(iso+'T00:00:00')) / 86400000)) : 0;
+const statusPill = (st) => ({
+  unpaid:  '<span class="rounded-full px-2.5 py-1 text-xs font-semibold bg-gold-tint text-gold">Impaga</span>',
+  partial: '<span class="rounded-full px-2.5 py-1 text-xs font-semibold bg-cool-tint text-cool">Pago parcial</span>',
+  paid:    '<span class="rounded-full px-2.5 py-1 text-xs font-semibold bg-mint-tint text-mint">Pagada</span>',
+}[st]);
+
+function adminCobros(){
+  const tab = state.cobroTab || 'facturas';
+  const clients = [...db.clients].sort((a,b)=>a.name.localeCompare(b.name,'es',{sensitivity:'base'}));
+  const pend = pendingInvoices('');
+  const totalDeuda = pend.reduce((s,r)=>s+invoiceState(r).saldo,0);
+  const clientsConDeuda = new Set(pend.map(r=>r.clientId)).size;
+  const tabs = [['facturas','Facturas'],['deuda','Deuda por cliente'],['pagos','Pagos registrados']];
+  return `
+  <h1 class="text-2xl font-l1 italic font-bold text-ink uppercase tracking-wide mb-1">Cobros</h1>
+  <p class="text-ink-3 text-sm mb-5">Control de facturas pagas e impagas. Registrá los pagos (totales o parciales) y adjuntá el comprobante.</p>
+
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
+    ${kpiCard('Deuda total', fmtMoney(totalDeuda), 'Saldo pendiente de cobro', 'wallet', 'gold')}
+    ${kpiCard('Facturas pendientes', pend.length, 'Impagas o con pago parcial', 'receipt', 'cool')}
+    ${kpiCard('Clientes con deuda', clientsConDeuda, '', 'store', 'brand')}
+  </div>
+
+  <div class="flex bg-panel-2 border border-line rounded-xl p-1 mb-4 text-sm max-w-xl">
+    ${tabs.map(([id,l]) => `<button data-act="cobro-tab" data-tab="${id}" class="tap-btn flex-1 py-2 rounded-lg font-semibold ${tab===id?'bg-brand text-white':'text-ink-3'}">${l}</button>`).join('')}
+  </div>
+
+  ${tab==='facturas' ? cobrosFacturasHTML(clients) : tab==='deuda' ? cobrosDeudaHTML() : cobrosPagosHTML()}`;
+}
+
+function cobrosFacturasHTML(clients){
+  const fClient = state.cobroClient || '', fStatus = state.cobroStatus || 'pending';
+  const sel = new Set(state.cobroSel || []);
+  let rows = invoiceList().map(r => ({ r, s: invoiceState(r) }));
+  if (fClient) rows = rows.filter(x => x.r.clientId === fClient);
+  if (fStatus === 'pending') rows = rows.filter(x => x.s.status !== 'paid');
+  else if (fStatus === 'paid') rows = rows.filter(x => x.s.status === 'paid');
+  rows.sort((a,b) => (a.r.to||'').localeCompare(b.r.to||''));
+  const cname = id => db.clients.find(c=>c.id===id)?.name || '(cliente eliminado)';
+  const selRows = rows.filter(x => sel.has(x.r.id) && x.s.status !== 'paid');
+  const selSaldo = selRows.reduce((t,x)=>t+x.s.saldo,0);
+  const allSel = rows.filter(x=>x.s.status!=='paid').length>0 && rows.filter(x=>x.s.status!=='paid').every(x=>sel.has(x.r.id));
+  return `
+  <div class="bg-panel border border-line rounded-2xl p-4 mb-4 flex flex-wrap gap-3 items-end text-sm">
+    <div><label class="block text-xs text-ink-3 mb-1">Cliente</label>
+      <select id="cobro-client" class="bg-panel-2 border border-line text-ink rounded-lg px-3 py-2"><option value="">Todos</option>${clients.map(c=>`<option value="${c.id}" ${fClient===c.id?'selected':''}>${c.name}</option>`).join('')}</select></div>
+    <div><label class="block text-xs text-ink-3 mb-1">Estado</label>
+      <select id="cobro-status" class="bg-panel-2 border border-line text-ink rounded-lg px-3 py-2">
+        <option value="pending" ${fStatus==='pending'?'selected':''}>Pendientes (impagas y parciales)</option>
+        <option value="paid" ${fStatus==='paid'?'selected':''}>Pagadas</option>
+        <option value="all" ${fStatus==='all'?'selected':''}>Todas</option>
+      </select></div>
+  </div>
+
+  <div class="bg-panel border border-line rounded-2xl overflow-x-auto mb-24">
+    <table class="w-full text-sm">
+      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line">
+        <th class="p-3 w-8"><input type="checkbox" data-act="cobro-toggle-all" ${allSel?'checked':''} class="w-4 h-4 accent-[#0200DD]"></th>
+        <th class="p-3">Cliente</th><th class="p-3">Período</th><th class="p-3 text-right">Facturado</th><th class="p-3 text-right">Abonado</th><th class="p-3 text-right">Saldo</th><th class="p-3">Estado</th><th class="p-3 text-right">Antigüedad</th><th class="p-3"></th></tr></thead>
+      <tbody class="divide-y divide-line-soft">
+      ${rows.length===0 ? `<tr><td colspan="9" class="p-6 text-center text-ink-3">No hay facturas para mostrar. Las facturas aparecen acá cuando guardás el Total Facturado en la sección Facturación.</td></tr>` : rows.map(({r,s}) => {
+        const age = daysSince(r.to);
+        return `<tr>
+          <td class="p-3">${s.status!=='paid' ? `<input type="checkbox" data-act="cobro-toggle" data-id="${r.id}" ${sel.has(r.id)?'checked':''} class="w-4 h-4 accent-[#0200DD]">` : ''}</td>
+          <td class="p-3 text-ink font-medium">${cname(r.clientId)}</td>
+          <td class="p-3 text-ink-2 whitespace-nowrap">${fmtPeriod(r.from)} → ${fmtPeriod(r.to)}${r.afipNumero?`<div class="text-[11px] text-ink-3">Fact. A ${r.afipNumero}</div>`:''}</td>
+          <td class="p-3 text-right text-ink-2">${fmtMoney(s.total)}</td>
+          <td class="p-3 text-right text-ink-2">${fmtMoney(s.paid)}</td>
+          <td class="p-3 text-right font-semibold ${s.saldo>0?'text-ink':'text-ink-3'}">${fmtMoney(s.saldo)}</td>
+          <td class="p-3">${statusPill(s.status)}</td>
+          <td class="p-3 text-right whitespace-nowrap ${s.status!=='paid' && age>30 ? 'text-gold font-semibold':'text-ink-3'}">${s.status==='paid' ? '—' : age+' días'}</td>
+          <td class="p-3 text-right">${s.status!=='paid' ? `<button data-act="cobro-pay-one" data-id="${r.id}" class="tap-btn text-brand font-semibold text-xs">Registrar pago</button>` : ''}</td>
+        </tr>`; }).join('')}
+      </tbody>
+    </table>
+  </div>
+
+  ${selRows.length ? `<div class="fixed left-0 right-0 bottom-16 md:bottom-4 md:left-60 z-30 px-4">
+    <div class="bg-canvas-2 border border-line shadow-lg shadow-black/30 rounded-2xl p-3 flex flex-wrap items-center gap-3 max-w-4xl mx-auto">
+      <div class="text-sm text-ink"><b>${selRows.length}</b> ${selRows.length===1?'factura seleccionada':'facturas seleccionadas'} · saldo <b>${fmtMoney(selSaldo)}</b></div>
+      <div class="flex gap-2 ml-auto">
+        <button data-act="cobro-clear-sel" class="tap-btn bg-panel-2 border border-line text-ink-2 px-3 py-2 rounded-lg text-sm font-semibold">Quitar selección</button>
+        <button data-act="cobro-pay-selected" class="tap-btn bg-brand hover:bg-brand-soft text-white px-4 py-2 rounded-lg text-sm font-semibold">Marcar como pagadas / registrar pago</button>
+      </div>
+    </div></div>` : ''}`;
+}
+
+function cobrosDeudaHTML(){
+  const byClient = {};
+  pendingInvoices('').forEach(r => { (byClient[r.clientId] = byClient[r.clientId] || []).push(r); });
+  const list = Object.entries(byClient).map(([cid, recs]) => ({
+    c: db.clients.find(x=>x.id===cid), cid, recs,
+    deuda: recs.reduce((t,r)=>t+invoiceState(r).saldo,0),
+    oldest: Math.max(...recs.map(r=>daysSince(r.to))),
+    credit: clientCredit(cid),
+  })).sort((a,b)=>b.deuda-a.deuda);
+  return `<div class="space-y-3 mb-8">
+    ${list.length===0 ? `<div class="bg-panel border border-line rounded-2xl p-8 text-center text-ink-3">No hay deudas pendientes.</div>` : list.map(x => `
+    <div class="bg-panel border border-line rounded-2xl p-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div class="font-semibold text-ink">${x.c?.name || '(cliente eliminado)'}</div>
+          <div class="text-xs text-ink-3 mt-0.5">${x.recs.length} ${x.recs.length===1?'factura pendiente':'facturas pendientes'} · la más antigua hace <b class="${x.oldest>30?'text-gold':''}">${x.oldest} días</b>${x.credit>0.005?` · saldo a favor ${fmtMoney(x.credit)}`:''}</div>
+        </div>
+        <div class="text-right"><div class="text-[11px] uppercase tracking-wide text-ink-3">Deuda</div><div class="text-xl font-display font-extrabold text-ink">${fmtMoney(x.deuda)}</div></div>
+      </div>
+      <div class="flex flex-wrap gap-1.5 mt-3">${x.recs.map(r=>{const s=invoiceState(r); return `<span class="rounded-full px-2.5 py-1 text-xs bg-panel-2 border border-line text-ink-2">${fmtPeriod(r.from).slice(0,5)}–${fmtPeriod(r.to).slice(0,5)} · ${fmtMoney(s.saldo)}</span>`;}).join('')}</div>
+      <div class="flex flex-wrap gap-2 mt-3">
+        <button data-act="cobro-pay-client" data-id="${x.cid}" class="tap-btn bg-brand hover:bg-brand-soft text-white px-3 py-2 rounded-lg text-xs font-semibold">Registrar pago</button>
+        <button data-act="cobro-claim" data-id="${x.cid}" class="tap-btn bg-panel-2 border border-line text-ink-2 px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5">${icon('mail','w-3.5 h-3.5')} Reclamar por email</button>
+        <button data-act="cobro-view-client" data-id="${x.cid}" class="tap-btn text-ink-3 px-3 py-2 text-xs font-semibold">Ver facturas</button>
+      </div>
+    </div>`).join('')}
+  </div>`;
+}
+
+function cobrosPagosHTML(){
+  const list = [...paymentsList()].sort((a,b)=> (b.date||'').localeCompare(a.date||'') || (b.createdAt||'').localeCompare(a.createdAt||''));
+  const cname = id => db.clients.find(c=>c.id===id)?.name || '(cliente eliminado)';
+  return `<div class="bg-panel border border-line rounded-2xl overflow-x-auto mb-8">
+    <table class="w-full text-sm">
+      <thead><tr class="text-left text-ink-3 text-xs uppercase tracking-wide border-b border-line"><th class="p-3">Fecha</th><th class="p-3">Cliente</th><th class="p-3 text-right">Monto</th><th class="p-3">Método</th><th class="p-3">Aplicado a</th><th class="p-3">Comprobante</th><th class="p-3 text-right">Acciones</th></tr></thead>
+      <tbody class="divide-y divide-line-soft">
+      ${list.length===0 ? `<tr><td colspan="7" class="p-6 text-center text-ink-3">Todavía no registraste pagos.</td></tr>` : list.map(p => {
+        const apps = (p.allocations||[]).map(a => { const r = (db.billingRecords||[]).find(x=>x.id===a.recordId); return `${r ? fmtPeriod(r.from).slice(0,5)+'–'+fmtPeriod(r.to).slice(0,5) : 'factura'} (${fmtMoney(a.amount)})`; });
+        const rest = (Number(p.amount)||0) - (p.allocations||[]).reduce((t,a)=>t+(Number(a.amount)||0),0);
+        return `<tr>
+          <td class="p-3 text-ink-2 whitespace-nowrap">${fmtPeriod(p.date)}</td>
+          <td class="p-3 text-ink font-medium">${cname(p.clientId)}</td>
+          <td class="p-3 text-right font-semibold text-ink">${fmtMoney(p.amount)}</td>
+          <td class="p-3 text-ink-2">${p.method||'—'}${p.note?`<div class="text-[11px] text-ink-3">${p.note}</div>`:''}</td>
+          <td class="p-3 text-ink-3 text-xs">${apps.join('<br>') || '—'}${rest>0.005?`<br><span class="text-cool">A cuenta: ${fmtMoney(rest)}</span>`:''}</td>
+          <td class="p-3">${p.proofPath ? `<button data-act="cobro-view-proof" data-id="${p.id}" class="tap-btn text-brand font-semibold text-xs inline-flex items-center gap-1">${icon('paperclip','w-3.5 h-3.5')} Ver</button>` : `<button data-act="cobro-attach" data-id="${p.id}" class="tap-btn text-ink-3 hover:text-brand text-xs">Adjuntar</button>`}</td>
+          <td class="p-3 text-right"><button data-act="cobro-delete" data-id="${p.id}" class="tap-btn text-ink-3 hover:text-brand" title="Eliminar pago">${icon('trash-2','w-4 h-4')}</button></td>
+        </tr>`; }).join('')}
+      </tbody>
+    </table>
+  </div>
+  <input type="file" id="cobro-attach-input" accept="image/*,application/pdf" class="hidden">`;
+}
+
+/* ---- Modal de registro de pago ---- */
+function openPaymentModal(clientId, preselect){
+  const c = db.clients.find(x=>x.id===clientId);
+  const pend = pendingInvoices(clientId);
+  if (!c || !pend.length){ toast('Ese cliente no tiene facturas pendientes'); render(); return; }
+  preselect = preselect || [];
+  const ordered = [...pend.filter(r=>preselect.includes(r.id)), ...pend.filter(r=>!preselect.includes(r.id))];
+  const initial = preselect.length ? preselect.reduce((t,id)=>{ const r=pend.find(x=>x.id===id); return t + (r?invoiceState(r).saldo:0); },0) : 0;
+  openModal(`
+    <div class="bg-panel border border-line rounded-2xl p-5 w-full max-w-lg fade-in max-h-[90vh] overflow-y-auto">
+      <h3 class="font-l1 italic font-bold text-lg mb-1 text-ink">Registrar pago</h3>
+      <p class="text-ink-3 text-sm mb-4">${c.name}</p>
+      <div class="grid grid-cols-2 gap-3 mb-3">
+        <div><label class="block text-xs font-semibold text-ink-3 mb-1">Monto recibido ($)</label><input id="pay-amount" type="number" min="0" step="0.01" value="${initial?initial.toFixed(2):''}" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>
+        <div><label class="block text-xs font-semibold text-ink-3 mb-1">Fecha del pago</label><input id="pay-date" type="date" value="${todayStr()}" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>
+        <div><label class="block text-xs font-semibold text-ink-3 mb-1">Método</label><select id="pay-method" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"><option>Transferencia</option><option>Efectivo</option><option>Cheque</option><option>Otro</option></select></div>
+        <div><label class="block text-xs font-semibold text-ink-3 mb-1">Nota (opcional)</label><input id="pay-note" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>
+      </div>
+      <div class="mb-3"><label class="block text-xs font-semibold text-ink-3 mb-1">Comprobante de pago (captura o PDF)</label>
+        <input id="pay-proof" type="file" accept="image/*,application/pdf" class="w-full text-sm text-ink-2 file:mr-3 file:rounded-lg file:border-0 file:bg-panel-2 file:px-3 file:py-2 file:text-ink-2 file:font-semibold"></div>
+      <div class="flex items-center justify-between mb-1">
+        <div class="text-xs font-semibold text-ink-3 uppercase tracking-wide">Aplicar a facturas</div>
+        <button data-act="cobro-autodist" class="tap-btn text-brand text-xs font-semibold">Distribuir automáticamente</button>
+      </div>
+      <div class="space-y-2 mb-3">
+        ${ordered.map(r => { const s = invoiceState(r); return `<div class="flex items-center gap-3 bg-panel-2 border border-line rounded-xl px-3 py-2">
+          <div class="flex-1 text-sm"><div class="text-ink">${fmtPeriod(r.from)} → ${fmtPeriod(r.to)}</div><div class="text-[11px] text-ink-3">Saldo ${fmtMoney(s.saldo)}${s.paid>0?` (abonado ${fmtMoney(s.paid)})`:''}</div></div>
+          <input type="number" min="0" step="0.01" data-alloc="${r.id}" data-saldo="${s.saldo.toFixed(2)}" value="${preselect.includes(r.id)?s.saldo.toFixed(2):''}" placeholder="0" class="w-28 text-right bg-panel border border-line text-ink rounded-lg px-2 py-1.5 outline-none focus:border-brand">
+        </div>`; }).join('')}
+      </div>
+      <div id="pay-summary" class="text-xs text-ink-3 mb-4"></div>
+      <div class="flex gap-2">
+        <button data-act="modal-cancel" class="flex-1 py-3 rounded-xl bg-panel-2 border border-line text-ink-2 font-medium">Cancelar</button>
+        <button data-act="cobro-save" data-client="${clientId}" id="pay-save" class="flex-1 py-3 rounded-xl bg-brand hover:bg-brand-soft text-white font-medium">Guardar pago</button>
+      </div>
+    </div>`);
+  const allocInputs = () => [...document.querySelectorAll('input[data-alloc]')];
+  const updateSummary = () => {
+    const amount = Number(document.getElementById('pay-amount').value)||0;
+    const alloc = allocInputs().reduce((t,i)=>t+(Number(i.value)||0),0);
+    const left = amount - alloc;
+    document.getElementById('pay-summary').innerHTML = `Asignado a facturas: <b class="text-ink">${fmtMoney(alloc)}</b> · ${left>=0.005 ? `Sin asignar: <b class="text-cool">${fmtMoney(left)}</b> (queda como saldo a favor)` : (left<=-0.005 ? `<b class="text-gold">Estás asignando ${fmtMoney(-left)} más que el monto recibido</b>` : 'Todo asignado')}`;
+  };
+  window.__payDistribute = () => {
+    let rest = Number(document.getElementById('pay-amount').value)||0;
+    allocInputs().forEach(i => { const s = Number(i.dataset.saldo)||0; const v = Math.min(rest, s); i.value = v>0 ? v.toFixed(2) : ''; rest -= v; });
+    updateSummary();
+  };
+  document.getElementById('pay-amount').addEventListener('input', window.__payDistribute);
+  allocInputs().forEach(i => i.addEventListener('input', updateSummary));
+  updateSummary();
+}
+
+async function saveCobroPayment(clientId){
+  const amount = Number(document.getElementById('pay-amount').value)||0;
+  const date = document.getElementById('pay-date').value || todayStr();
+  const allocations = [...document.querySelectorAll('input[data-alloc]')]
+    .map(i => ({ recordId: i.dataset.alloc, amount: Math.round((Number(i.value)||0)*100)/100, saldo: Number(i.dataset.saldo)||0 }))
+    .filter(a => a.amount > 0);
+  const alloc = allocations.reduce((t,a)=>t+a.amount,0);
+  if (amount <= 0){ toast('Ingresá el monto recibido'); render(); return; }
+  if (alloc <= 0){ toast('Asigná el pago a al menos una factura'); render(); return; }
+  if (alloc > amount + 0.01){ toast('Asignaste más que el monto recibido'); render(); return; }
+  if (allocations.some(a => a.amount > a.saldo + 0.01)){ toast('Una factura tiene más asignado que su saldo'); render(); return; }
+  const id = uid('pay');
+  let proofPath = null;
+  const file = document.getElementById('pay-proof')?.files?.[0];
+  const btn = document.getElementById('pay-save'); if (btn){ btn.disabled = true; btn.textContent = 'Guardando…'; }
+  try {
+    if (file){
+      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g,'');
+      proofPath = `pagos/${clientId}/${id}.${ext}`;
+      const up = await sb.storage.from('facturas').upload(proofPath, file, { upsert:true, contentType: file.type || 'application/octet-stream' });
+      if (up.error) throw new Error('No se pudo subir el comprobante: ' + up.error.message);
+    }
+    const payment = { id, clientId, date, amount, method: document.getElementById('pay-method').value, note: document.getElementById('pay-note').value.trim(), proofPath, allocations: allocations.map(a=>({recordId:a.recordId, amount:a.amount})), createdAt: new Date().toISOString() };
+    const r = await sb.from('payments').insert({ id, client_id: clientId, date, amount, method: payment.method, note: payment.note || null, proof_path: proofPath, allocations: payment.allocations });
+    if (r.error) throw new Error(r.error.message);
+    if (!db.payments) db.payments = [];
+    db.payments.push(payment);
+    state.cobroSel = [];
+    closeModal(); toast('Pago registrado'); render();
+  } catch(err){
+    console.error(err);
+    toast('No se pudo guardar el pago: ' + (err.message||'') + ' (¿falta correr la migración de pagos?)');
+    if (btn){ btn.disabled = false; btn.textContent = 'Guardar pago'; }
+    render();
+  }
+}
+
+async function viewPaymentProof(paymentId){
+  const p = paymentsList().find(x=>x.id===paymentId);
+  if (!p || !p.proofPath) return;
+  const w = window.open('', '_blank');
+  const { data, error } = await sb.storage.from('facturas').createSignedUrl(p.proofPath, 3600);
+  if (error || !data){ if (w) w.close(); toast('No se pudo abrir el comprobante'); render(); return; }
+  if (w) w.location = data.signedUrl; else window.location = data.signedUrl;
+}
+
+function claimClientByEmail(clientId){
+  const c = db.clients.find(x=>x.id===clientId);
+  const recs = pendingInvoices(clientId);
+  if (!c || !recs.length) return;
+  const emails = String(c.email||'').split(/[;,]/).map(s=>s.trim()).filter(Boolean);
+  if (!emails.length){ toast('Ese cliente no tiene email cargado'); render(); return; }
+  const lines = recs.map(r => { const s = invoiceState(r); return `- Período ${fmtPeriod(r.from)} al ${fmtPeriod(r.to)}: facturado ${fmtMoney(s.total)}${s.paid>0?`, abonado ${fmtMoney(s.paid)}`:''}, saldo ${fmtMoney(s.saldo)}`; });
+  const total = recs.reduce((t,r)=>t+invoiceState(r).saldo,0);
+  const body = `Hola,\n\nTe escribimos para recordarte que figuran pendientes de pago las siguientes facturas:\n\n${lines.join('\n')}\n\nTotal adeudado: ${fmtMoney(total)}\n\nCuando realices el pago, por favor envianos el comprobante respondiendo este correo.\n\nMuchas gracias,\nEasyClean`;
+  window.location.href = `mailto:${emails.join(',')}?subject=${encodeURIComponent('Facturas pendientes de pago - EasyClean')}&body=${encodeURIComponent(body)}`;
+}
+
 
 function adminPapelera(){
   const t = db.trash;
@@ -2426,6 +2710,26 @@ function afterRender(){
   const movClient = document.getElementById('chofer-mov-client');
   if (movClient) movClient.addEventListener('change', (e) => { state.movClient = e.target.value; state.movLimit = 30; render(); });
 
+  const cobroClientSel = document.getElementById('cobro-client');
+  if (cobroClientSel) cobroClientSel.addEventListener('change', (e) => { state.cobroClient = e.target.value; state.cobroSel = []; render(); });
+  const cobroStatusSel = document.getElementById('cobro-status');
+  if (cobroStatusSel) cobroStatusSel.addEventListener('change', (e) => { state.cobroStatus = e.target.value; state.cobroSel = []; render(); });
+  const attachInput = document.getElementById('cobro-attach-input');
+  if (attachInput) attachInput.addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0]; e.target.value = '';
+    const p = paymentsList().find(x=>x.id===state.attachPaymentId);
+    if (!file || !p) return;
+    try {
+      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g,'');
+      const path = `pagos/${p.clientId}/${p.id}.${ext}`;
+      const up = await sb.storage.from('facturas').upload(path, file, { upsert:true, contentType: file.type || 'application/octet-stream' });
+      if (up.error) throw up.error;
+      const r = await sb.from('payments').update({ proof_path: path }).eq('id', p.id);
+      if (r.error) throw r.error;
+      p.proofPath = path; toast('Comprobante adjuntado'); render();
+    } catch(err){ console.error(err); toast('No se pudo adjuntar el comprobante'); render(); }
+  });
+
   const histClient = document.getElementById('bill-history-client');
   if (histClient) histClient.addEventListener('change', (e) => { state.historyClientId = e.target.value; render(); });
 
@@ -2792,6 +3096,47 @@ document.addEventListener('click', (e) => {
       });
       break;
     }
+    /* ---- cobros ---- */
+    case 'cobro-tab': setState({ cobroTab: btn.dataset.tab }); break;
+    case 'cobro-toggle': {
+      const id = btn.dataset.id; const sel = new Set(state.cobroSel||[]);
+      if (sel.has(id)) sel.delete(id); else sel.add(id);
+      setState({ cobroSel: [...sel] }); break;
+    }
+    case 'cobro-toggle-all': {
+      const fClient = state.cobroClient || '', fStatus = state.cobroStatus || 'pending';
+      let ids = invoiceList().filter(r => (!fClient || r.clientId===fClient) && invoiceState(r).status!=='paid').map(r=>r.id);
+      const sel = new Set(state.cobroSel||[]);
+      const all = ids.length>0 && ids.every(i=>sel.has(i));
+      setState({ cobroSel: all ? [] : ids }); break;
+    }
+    case 'cobro-clear-sel': setState({ cobroSel: [] }); break;
+    case 'cobro-pay-selected': {
+      const recs = invoiceList().filter(r => (state.cobroSel||[]).includes(r.id) && invoiceState(r).status!=='paid');
+      const clientIds = [...new Set(recs.map(r=>r.clientId))];
+      if (!recs.length){ toast('Elegí al menos una factura'); render(); return; }
+      if (clientIds.length>1){ toast('Elegí facturas de un solo cliente por vez'); render(); return; }
+      openPaymentModal(clientIds[0], recs.map(r=>r.id)); break;
+    }
+    case 'cobro-pay-one': { const r = (db.billingRecords||[]).find(x=>x.id===btn.dataset.id); if (r) openPaymentModal(r.clientId, [r.id]); break; }
+    case 'cobro-pay-client': openPaymentModal(btn.dataset.id, []); break;
+    case 'cobro-autodist': if (window.__payDistribute) window.__payDistribute(); break;
+    case 'cobro-save': saveCobroPayment(btn.dataset.client); break;
+    case 'cobro-view-client': setState({ cobroTab:'facturas', cobroClient: btn.dataset.id, cobroStatus:'pending', cobroSel:[] }); break;
+    case 'cobro-claim': claimClientByEmail(btn.dataset.id); break;
+    case 'cobro-view-proof': viewPaymentProof(btn.dataset.id); break;
+    case 'cobro-attach': { state.attachPaymentId = btn.dataset.id; const inp = document.getElementById('cobro-attach-input'); if (inp) inp.click(); break; }
+    case 'cobro-delete': {
+      const delId = btn.dataset.id;
+      confirmModal('¿Eliminar este pago? Las facturas vuelven a quedar con el saldo anterior.', async () => {
+        const p = paymentsList().find(x=>x.id===delId);
+        if (p && p.proofPath) sb.storage.from('facturas').remove([p.proofPath]).then(({error})=>{ if(error) console.error(error); });
+        const r = await sb.from('payments').delete().eq('id', delId);
+        if (r.error){ toast('No se pudo eliminar el pago'); render(); return; }
+        db.payments = paymentsList().filter(x=>x.id!==delId);
+        toast('Pago eliminado'); render();
+      }); break;
+    }
     case 'bill-apply': {
       state.billingClientId = document.getElementById('bill-client').value;
       state.billingFrom = document.getElementById('bill-from').value;
@@ -3016,6 +3361,7 @@ function subscribeRealtime(){
     .on('postgres_changes', { event:'*', schema:'public', table:'drivers' }, scheduleRealtimeRefresh)
     .on('postgres_changes', { event:'*', schema:'public', table:'admins' }, scheduleRealtimeRefresh)
     .on('postgres_changes', { event:'*', schema:'public', table:'billing_records' }, scheduleRealtimeRefresh)
+    .on('postgres_changes', { event:'*', schema:'public', table:'payments' }, scheduleRealtimeRefresh)
     .subscribe();
 }
 
