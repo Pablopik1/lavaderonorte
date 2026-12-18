@@ -286,7 +286,7 @@ async function syncCoreTables(db){
   tasks.push(['meta', sb.from('meta').upsert({ id:1, admin_pin: db.meta.adminPin, next_remito_number: db.meta.nextRemitoNumber, billing_razon_social: db.meta.billingRazonSocial||null, billing_direccion: db.meta.billingDireccion||null, billing_cuit: db.meta.billingCuit||null, billing_tipo_factura: db.meta.billingTipoFactura||null })]);
   if (db.admins && db.admins.length) tasks.push(['admins', sb.from('admins').upsert(db.admins.map(a=>({ id:a.id, name:a.name, pin:a.pin })))]);
   if (db.drivers.length) tasks.push(['drivers', sb.from('drivers').upsert(db.drivers.map(d=>({ id:d.id, name:d.name, pin:d.pin })))]);
-  if (db.clients.length) tasks.push(['clients', sb.from('clients').upsert(db.clients.map(c=>({ id:c.id, name:c.name, type:c.type||'', address:c.address||null, contact:c.contact||null, active:!!c.active, pin:c.pin||null, group_id:null, is_direct:false, cuit:c.cuit||null, razon_social:c.razonSocial||null, condicion_iva:c.condicionIva||null, prices: c.prices || {}, ...(db.clients.some(x=>x.email) ? { email: c.email||null } : {}) })))]);
+  if (db.clients.length) tasks.push(['clients', sb.from('clients').upsert(db.clients.map(c=>({ id:c.id, name:c.name, type:c.type||'', address:c.address||null, contact:c.contact||null, active:!!c.active, pin:c.pin||null, group_id:null, is_direct:false, cuit:c.cuit||null, razon_social:c.razonSocial||null, condicion_iva:c.condicionIva||null })))]);
   if (db.products.length) tasks.push(['products', sb.from('products').upsert(db.products.map(p=>({ id:p.id, category:p.category, type:p.type, size:p.size||null, sku:p.sku||null, unit_price_per_day:p.unitPricePerDay||0, total_stock:p.totalStock||0, stock_lavadero: db.stockLavadero[p.id]||0, group_id:null })))]);
   const csRows = [];
   db.clients.forEach(c => db.products.forEach(p => csRows.push({ client_id:c.id, product_id:p.id, qty: (db.stockCliente[c.id] && db.stockCliente[c.id][p.id]) || 0 })));
@@ -1024,7 +1024,7 @@ function choferStepMovements(){
 
   const from = state.movFrom || '', to = state.movTo || '';
   const today = todayStr();
-  const presets = [['today','Hoy', today, today], ['week','7 días', addDays(today,-6), today], ['month','30 días', addDays(today,-29), today], ['all','Todo','','']];
+  const presets = [['today','Hoy', today, today], ['week','7 días', addDays(today,-6), today], ['fifteen','15 días', addDays(today,-14), today], ['month','30 días', addDays(today,-29), today], ['all','Todo','','']];
   const activePreset = (presets.find(([,, f, t]) => f===from && t===to) || [])[0];
   const rangeUI = `<div class="flex flex-wrap gap-1.5 mb-3">
       ${presets.map(([id,label]) => `<button data-act="mov-range" data-range="${id}" class="tap-btn rounded-full px-3 py-1.5 text-xs font-semibold ${activePreset===id?'bg-brand text-white':'bg-panel-2 border border-line text-ink-2'}">${label}</button>`).join('')}
@@ -2552,7 +2552,7 @@ document.addEventListener('click', (e) => {
     case 'mov-view': setState({ movView: btn.dataset.view, movLimit:30 }); break;
     case 'mov-range': {
       const t = todayStr();
-      const r = { today:[t,t], week:[addDays(t,-6),t], month:[addDays(t,-29),t], all:['',''] }[btn.dataset.range] || ['',''];
+      const r = { today:[t,t], week:[addDays(t,-6),t], fifteen:[addDays(t,-14),t], month:[addDays(t,-29),t], all:['',''] }[btn.dataset.range] || ['',''];
       setState({ movFrom:r[0], movTo:r[1], movLimit:30 });
       break;
     }
@@ -2597,7 +2597,15 @@ document.addEventListener('click', (e) => {
         db.clients.push(newClient);
         db.stockCliente[newClient.id] = {}; db.products.forEach(p=> db.stockCliente[newClient.id][p.id]=0);
       }
-      persist(); closeModal(); toast('Cliente guardado'); render();
+      // El email y los precios se guardan solo en el cliente editado (no en la sincronización general),
+      // para que un celular con datos viejos no pise lo que se cargó desde otro dispositivo.
+      const savedId = id || db.clients[db.clients.length-1].id;
+      const savedEmail = data.email || null;
+      syncCoreTables(db)
+        .then(() => sb.from('clients').update({ email: savedEmail }).eq('id', savedId))
+        .then(r => { if (r && r.error) console.error('No se pudo guardar el email', r.error); })
+        .catch(err => { console.error(err); toast('No se pudo guardar en la nube'); render(); });
+      closeModal(); toast('Cliente guardado'); render();
       break;
     }
     case 'client-period': setState({ adminPeriod: btn.dataset.period }); break;
