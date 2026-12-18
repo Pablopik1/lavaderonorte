@@ -3,11 +3,11 @@
 // visto) aunque el chofer se quede sin señal un momento. Los datos siguen viviendo en Supabase:
 // esto solo cachea los archivos estáticos, no reemplaza la conexión a internet para sincronizar.
 
-const CACHE_NAME = 'easyclean-v6';
+const CACHE_NAME = 'easyclean-v7';
 const APP_SHELL = [
   './gestion-textil.html',
-  './lightversion@2x.png',
-  './darkversion@2x.png',
+  './logo-app-light.png',
+  './logo-app-dark.png',
   './manifest.json',
   './logo-remito.png',
   './favicon.ico',
