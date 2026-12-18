@@ -8,7 +8,7 @@
 <link rel="icon" href="favicon.ico" sizes="any">
 <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<meta name="theme-color" content="#de2a3f">
+<meta name="theme-color" content="#0200DD">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -54,24 +54,24 @@
     --panel: #101013; --panel-2: #16161a;
     --line: rgba(255,255,255,.10); --line-soft: rgba(255,255,255,.05);
     --ink: #f4f5f7; --ink-2: #b9bec7; --ink-3: #8d939e;
-    --brand: #de2a3f; --brand-soft: #ff5062; --brand-dim: #8f1b29; --brand-tint: rgba(222,42,63,.14);
+    --brand: #0200DD; --brand-soft: #3b39ff; --brand-dim: #0a0968; --brand-tint: rgba(2,0,221,.22); --brand-text: #7a78ff;
     --gold: #e8b54b; --gold-tint: rgba(232,181,75,.14);
     --mint: #43d17a; --mint-tint: rgba(67,209,122,.14);
     --cool: #5aa7e8; --cool-tint: rgba(90,167,232,.14);
     --scrollbar-thumb: #26262c;
-    --glow-1: rgba(222,42,63,.20); --glow-2: rgba(90,167,232,.12);
+    --glow-1: rgba(2,0,221,.28); --glow-2: rgba(90,167,232,.12);
   }
   :root.light{
     --bg: #f4f4f6; --bg-2: #ffffff;
     --panel: #ffffff; --panel-2: #f1f1f4;
     --line: rgba(15,15,20,.10); --line-soft: rgba(15,15,20,.05);
     --ink: #17171b; --ink-2: #46464f; --ink-3: #73737d;
-    --brand: #c81f34; --brand-soft: #de2a3f; --brand-dim: #f4d0d4; --brand-tint: rgba(200,31,52,.10);
+    --brand: #0200DD; --brand-soft: #2624e8; --brand-dim: #d6d6fa; --brand-tint: rgba(2,0,221,.08); --brand-text: #0200DD;
     --gold: #a06a08; --gold-tint: rgba(160,106,8,.12);
     --mint: #17864a; --mint-tint: rgba(23,134,74,.12);
     --cool: #2f6fb0; --cool-tint: rgba(47,111,176,.12);
     --scrollbar-thumb: #d4d4d9;
-    --glow-1: rgba(222,42,63,.10); --glow-2: rgba(90,167,232,.08);
+    --glow-1: rgba(2,0,221,.10); --glow-2: rgba(90,167,232,.08);
   }
   * { -webkit-tap-highlight-color: transparent; }
   html, body { background: var(--bg); }
@@ -87,7 +87,10 @@
   .sig-canvas { touch-action:none; }
   ::-webkit-scrollbar{ width:8px; height:8px;}
   ::-webkit-scrollbar-thumb{ background: var(--scrollbar-thumb); border-radius:8px;}
-  ::selection{ background:#de2a3f55; }
+  ::selection{ background:#0200dd55; }
+  /* En el tema oscuro, el azul de marca como TEXTO se aclara un poco para que se lea bien */
+  html .text-brand, html .hover\:text-brand:hover, html .text-brand-soft { color: var(--brand-text) !important; }
+  html .bg-brand .text-brand, html .bg-brand.text-brand { color: #fff !important; }
   .glow-bg{ background: radial-gradient(1200px 600px at 15% -10%, var(--glow-1), transparent 60%), radial-gradient(900px 500px at 110% 10%, var(--glow-2), transparent 55%), var(--bg); }
 </style>
 </head>
@@ -2048,7 +2051,7 @@ async function downloadRemitoPDF(m, { returnBlob=false } = {}){
     try { doc.addImage(logo.dataUrl, 'PNG', marginX, y - 9, logoW, logoH, undefined, 'FAST'); } catch(err){ console.warn('No se pudo incrustar el logo', err); logo = null; }
   }
   if (!logo){
-    doc.setFont('helvetica','bold'); doc.setFontSize(18); doc.setTextColor(222,42,63);
+    doc.setFont('helvetica','bold'); doc.setFontSize(18); doc.setTextColor(2,0,221);
     doc.text('EasyClean', marginX, y);
     doc.setFontSize(11); doc.setTextColor(90,90,90);
     doc.text('Gestión de lavadero y reparto', marginX, y + 6);
@@ -2080,7 +2083,7 @@ async function downloadRemitoPDF(m, { returnBlob=false } = {}){
     margin: { left: marginX, right: marginX },
     head: [['Producto', 'Entregado', 'Retirado']],
     body,
-    headStyles: { fillColor: [0,0,220], textColor: 255, fontSize: 10 },
+    headStyles: { fillColor: [2,0,221], textColor: 255, fontSize: 10 },
     bodyStyles: { fontSize: 10 },
     columnStyles: { 1:{halign:'right'}, 2:{halign:'right'} },
   });
@@ -2151,7 +2154,7 @@ async function downloadFacturaPDF({ clientId, from, to, discountPercent, totalFa
     try { doc.addImage(logo.dataUrl, 'PNG', marginX, y - 9, logoW, logoH, undefined, 'FAST'); } catch(err){ console.warn('No se pudo incrustar el logo', err); logo = null; }
   }
   if (!logo){
-    doc.setFont('helvetica','bold'); doc.setFontSize(18); doc.setTextColor(222,42,63);
+    doc.setFont('helvetica','bold'); doc.setFontSize(18); doc.setTextColor(2,0,221);
     doc.text(g?.billingRazonSocial || 'EasyClean', marginX, y);
   }
 
@@ -2188,7 +2191,7 @@ async function downloadFacturaPDF({ clientId, from, to, discountPercent, totalFa
     margin: { left: marginX, right: marginX },
     head: [['Producto', 'Unidades entregadas', '$/unidad', 'Subtotal']],
     body,
-    headStyles: { fillColor: [222,42,63], textColor: 255, fontSize: 9 },
+    headStyles: { fillColor: [2,0,221], textColor: 255, fontSize: 9 },
     bodyStyles: { fontSize: 9 },
     columnStyles: { 1:{halign:'right'}, 2:{halign:'right'}, 3:{halign:'right'} },
   });
@@ -2210,10 +2213,10 @@ async function downloadFacturaPDF({ clientId, from, to, discountPercent, totalFa
     y += 9;
   } else { y += 2; }
 
-  doc.setDrawColor(222,42,63); doc.setLineWidth(0.6); doc.line(marginX, y, 210 - marginX, y);
+  doc.setDrawColor(2,0,221); doc.setLineWidth(0.6); doc.line(marginX, y, 210 - marginX, y);
   y += 10;
 
-  doc.setFont('helvetica','bold'); doc.setFontSize(13); doc.setTextColor(222,42,63);
+  doc.setFont('helvetica','bold'); doc.setFontSize(13); doc.setTextColor(2,0,221);
   doc.text('Total Facturado', marginX, y);
   doc.setFontSize(16);
   doc.text(fmtMoney(totalFacturado), 210 - marginX, y, { align:'right' });
