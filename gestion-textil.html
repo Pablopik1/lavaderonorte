@@ -786,7 +786,7 @@ function renderChofer(){
   const showBack = !['driver','done'].includes(state.choferStep);
 
   return `
-  <div class="min-h-screen bg-canvas flex flex-col">
+  <div class="min-h-screen glow-bg flex flex-col">
     <div class="bg-canvas-2 border-b border-line pb-3 sticky top-0 z-10">
       <div class="flex items-center justify-between px-4 pt-4">
         <div class="flex items-center gap-2">
@@ -1158,7 +1158,7 @@ function renderAdmin(){
   ];
   const trashCount = (db.trash.clients.length||0) + (db.trash.products.length||0) + (db.trash.drivers.length||0) + (db.trash.movements.length||0);
   return `
-  <div class="min-h-screen flex flex-col md:flex-row bg-canvas">
+  <div class="min-h-screen flex flex-col md:flex-row glow-bg">
     ${topRightControls('logout')}
     <aside class="hidden md:flex flex-col w-56 bg-canvas-2 border-r border-line p-4 shrink-0">
       <div class="mb-8 px-1">
@@ -1825,7 +1825,7 @@ function openInvoiceAttachModal(recId){
       <h3 class="font-l1 italic font-bold text-lg mb-1 text-ink">Adjuntar factura</h3>
       <p class="text-ink-3 text-sm mb-4">${c?c.name:''} · ${fmtPeriod(r.from)} → ${fmtPeriod(r.to)}</p>
       <div class="mb-3"><label class="block text-xs font-semibold text-ink-3 mb-1">Archivo de la factura (PDF o imagen)</label>
-        <input id="inv-file" type="file" accept="image/*,application/pdf" class="w-full text-sm text-ink-2 file:mr-3 file:rounded-lg file:border-0 file:bg-panel-2 file:px-3 file:py-2 file:text-ink-2 file:font-semibold"></div>
+        <input id="inv-file" type="file" accept="image/*,application/pdf" class="w-full text-sm text-ink-2 file:mr-3 file:rounded-lg file:border-0 file:bg-brand file:px-4 file:py-2 file:text-white file:font-semibold file:cursor-pointer hover:file:bg-brand-soft"></div>
       <div class="mb-4"><label class="block text-xs font-semibold text-ink-3 mb-1">N° de factura (opcional)</label>
         <input id="inv-number" value="${r.afipNumero||''}" placeholder="0001-00001234" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>
       <div class="flex gap-2">
@@ -2004,7 +2004,7 @@ function openPaymentModal(clientId, preselect){
         <div><label class="block text-xs font-semibold text-ink-3 mb-1">Nota (opcional)</label><input id="pay-note" class="w-full bg-panel-2 border-2 border-line text-ink rounded-xl px-3 py-2.5 outline-none focus:border-brand"></div>
       </div>
       <div class="mb-3"><label class="block text-xs font-semibold text-ink-3 mb-1">Comprobante de pago (captura o PDF)</label>
-        <input id="pay-proof" type="file" accept="image/*,application/pdf" class="w-full text-sm text-ink-2 file:mr-3 file:rounded-lg file:border-0 file:bg-panel-2 file:px-3 file:py-2 file:text-ink-2 file:font-semibold"></div>
+        <input id="pay-proof" type="file" accept="image/*,application/pdf" class="w-full text-sm text-ink-2 file:mr-3 file:rounded-lg file:border-0 file:bg-brand file:px-4 file:py-2 file:text-white file:font-semibold file:cursor-pointer hover:file:bg-brand-soft"></div>
       <div class="flex items-center justify-between mb-1">
         <div class="text-xs font-semibold text-ink-3 uppercase tracking-wide">Aplicar a facturas</div>
         <button data-act="cobro-autodist" class="tap-btn text-brand text-xs font-semibold">Distribuir automáticamente</button>
