@@ -2457,6 +2457,7 @@ async function downloadRemitoPDF(m, { returnBlob=false } = {}){
     headStyles: { fillColor: [2,0,221], textColor: 255, fontSize: 10 },
     bodyStyles: { fontSize: 10 },
     columnStyles: { 1:{halign:'right'}, 2:{halign:'right'} },
+    didParseCell: (data) => { if (data.section === 'head' && data.column.index > 0) data.cell.styles.halign = 'right'; },
   });
   y = doc.lastAutoTable.finalY + 12;
 
